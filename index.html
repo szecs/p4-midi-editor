@@ -1,0 +1,602 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>P4 Midi Editor</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%2318191d'/%3E%3Cpath d='M3 10h2v3H3zM7 6h2v7H7zM11 3h2v10h-2z' fill='%23ffd23f'/%3E%3C/svg%3E">
+<style>
+:root { --ink:#18191d; --soft:#585c64; --line:#b9bdc4; --hair:#dcdfe3; --panel:#eeeff1; --accent:#ffd23f; --pick:#fff2c4; --bad:#b3261e; --warn:#7a5200;
+  color-scheme:light; font:16px/1.4 Barlow,"Segoe UI",system-ui,sans-serif; color:var(--ink); background:#fff }
+* { box-sizing:border-box }
+body { margin:0 }
+h1 { font-size:2rem; margin:0; line-height:1.15 } h2 { font-size:1.3rem; margin:0 } h3 { font-size:1.05rem; margin:0 }
+p { margin:0; max-width:70ch } .soft { color:var(--soft) }
+button,input,select { font:inherit; color:inherit }
+button { min-height:40px; padding:6px 16px; border:1px solid var(--soft); border-radius:8px; background:#fff; cursor:pointer }
+button:hover { background:var(--panel) } button:disabled { opacity:.4; cursor:default }
+button.main { background:var(--accent); border-color:var(--accent); color:var(--ink); font-weight:600 } button.main:hover { background:#f2c220 }
+button.icon { min-height:34px; min-width:34px; padding:0; border-color:transparent; background:none } button.icon:hover { background:var(--panel) }
+input,select { min-height:38px; padding:4px 10px; border:1px solid var(--line); border-radius:8px; background:#fff; width:100% }
+input[type=checkbox] { width:20px; height:20px; min-height:0; margin:0; accent-color:var(--ink) }
+input[type=color] { padding:3px; width:56px }
+input[aria-invalid=true] { border:2px solid var(--bad) }
+:focus-visible { outline:3px solid #1565c0; outline-offset:2px }
+header.top { background:var(--ink); color:#fff; display:flex; flex-wrap:wrap; align-items:center; gap:8px 20px; padding:12px 28px }
+header.top strong { font-size:1.2rem; margin-right:auto }
+nav { display:flex; flex-wrap:wrap; gap:4px }
+nav button { background:none; border:0; color:#fff; padding:6px 10px } nav button:hover { background:#33363d }
+nav button[aria-current=page] { color:var(--accent); font-weight:600; text-decoration:underline; text-underline-offset:5px }
+.status { display:flex; flex-wrap:wrap; gap:4px 20px; align-items:center; padding:6px 28px; background:var(--panel); min-height:44px }
+.status button { min-height:32px; padding:2px 12px } .status .say { margin-left:auto }
+.err { color:var(--bad); font-weight:600 } .warn { color:var(--warn); font-weight:600 }
+main { padding:28px; max-width:1440px } main:focus { outline:none }
+.stack { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; align-content:start; justify-items:start } .stack > .wide { width:100% }
+.row { display:flex; flex-wrap:wrap; gap:10px 14px; align-items:end }
+label.f { display:grid; gap:3px; font-size:.9rem } label.f > input,label.f > select { font-size:1rem }
+
+label.c { display:flex; gap:8px; align-items:center; min-height:38px }
+.split { display:grid; grid-template-columns:230px minmax(0,1fr); gap:32px } .cols { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(260px,1fr); gap:32px }
+.list { display:grid; gap:2px; align-content:start } .list button { text-align:left; border-color:transparent; background:none; width:100%; overflow-wrap:anywhere }
+.list button:hover { background:var(--panel) } .list button[aria-pressed=true] { background:var(--ink); color:#fff; font-weight:600 }
+.list .n { display:inline-block; min-width:2em; font-variant-numeric:tabular-nums }
+.steps { display:grid; gap:8px; width:100% } .steps button { text-align:left; border:3px solid var(--hair); min-height:46px; display:flex; justify-content:space-between; align-items:center; gap:10px }
+.steps button[aria-pressed=true] { color:#fff; font-weight:600 }
+.tbl { width:100%; overflow-x:auto; border:1px solid var(--line); border-radius:10px } table { border-collapse:collapse; width:100% }
+th { text-align:left; background:var(--panel); font-weight:600 } th,td { padding:6px 10px; border-bottom:1px solid var(--hair) } tr:last-child td { border-bottom:0 }
+td input:not([type=color]) { min-width:62px } td select { min-width:72px } td:first-child select { min-width:120px }
+tr.sel td { background:var(--pick) } td.num { width:96px } td.act { white-space:nowrap; width:1% } td.name { color:var(--soft); overflow-wrap:anywhere }
+label.big > input { font-size:1.6rem; font-weight:600; min-height:52px }
+ul.plain { margin:0; padding-left:1.2em; max-width:80ch }
+.drop { outline:4px dashed var(--accent); outline-offset:-10px }
+/* simulated device */
+.sim { display:grid; grid-template-columns:minmax(0,1.7fr) minmax(300px,1fr); gap:28px }
+.lcd { container-type:inline-size; aspect-ratio:16/9; width:100%; border-radius:10px; overflow:hidden; background:#000; border:2px solid var(--ink) }
+.lcd .in { position:relative; width:100%; height:100%; display:flex; flex-direction:column; color:#fff; background:#000; font-weight:500 }
+.lcd .in.light { background:#cfd2d5; color:var(--ink) } .lcd .in.waiting .mid { opacity:.4 }
+.lcd button { border:0; background:none; color:inherit; min-height:0; padding:0; border-radius:0; font-weight:inherit }
+.hd { height:10.94cqw; flex:none; display:grid; grid-template-columns:1fr auto 1fr; gap:2cqw; padding:1.6cqw 2.9cqw 0; align-items:start; line-height:1.1 }
+.hd > div { min-width:0 } .hd .a { font-size:3cqw } .hd .r { text-align:right } .hd .bpm { font-size:6.6cqw; font-weight:700; line-height:.9 }
+.hd .hint { font-size:1.9cqw; opacity:.75; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.dot { display:inline-block; width:1.3cqw; height:1.3cqw; border-radius:50%; background:currentColor; opacity:.15 } .dot.on { opacity:1 }
+.lcd .tog { display:flex; border:.25cqw solid; border-radius:1.4cqw; overflow:hidden; font-size:2.6cqw } .lcd .tog button { padding:1.5cqw 2.6cqw }
+.lcd .tog button[aria-pressed=true] { background:#fff; color:#000 } .lcd .light .tog button[aria-pressed=true] { background:var(--ink); color:#fff }
+.mid { flex:1; min-height:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:.5cqw; white-space:nowrap; line-height:1.1 }
+.mid .p { color:#6b6e75; font-size:2.8cqw } .mid .cur { font-weight:700 } .mid .nx { color:#e4e6ea; font-size:4.7cqw } .mid .nn { color:#979ba3; font-size:2.8cqw }
+.lcd .foot { display:flex; justify-content:space-between; padding:0 2cqw .5cqw; font-size:1.8cqw; min-height:2.8cqw }
+.lcd .badge { position:absolute; left:2cqw; top:11.4cqw; background:var(--accent); color:#000; border-radius:.8cqw; padding:.5cqw 1.2cqw; font-size:2cqw }
+.ps { display:grid; grid-template-columns:repeat(4,1fr); gap:1cqw; padding:0 1cqw 1cqw; flex:none }
+.lcd .ps button { height:12.5cqw; border:.4cqw solid; border-radius:1.2cqw; background:#000; color:#fff; text-align:left; padding:1cqw 1.8cqw; overflow:hidden; line-height:1.15 }
+.ps small { display:block; font-size:2.4cqw } .ps b { font-size:3.8cqw; white-space:nowrap }
+.tiles { display:flex; gap:1.2cqw; width:100%; padding:0 2cqw; flex:1; min-height:0 }
+.lcd .tiles button { flex:1; min-width:0; border-radius:1.2cqw; overflow:hidden; display:flex; flex-direction:column; justify-content:space-evenly; align-items:center; font-size:2.2cqw } .tiles b { font-size:3cqw; max-width:100%; white-space:normal; overflow-wrap:anywhere }
+.tuner { position:absolute; inset:0; background:#000d; color:#fff; display:grid; place-content:center; text-align:center; font-size:7cqw; font-weight:700 } .tuner small { font-size:2.4cqw; font-weight:400 }
+.fs { display:grid; grid-template-columns:repeat(4,1fr); gap:14px; width:100% }
+.fs button { min-height:72px; border:2px solid var(--ink); border-radius:14px; touch-action:none; user-select:none; line-height:1.2 } .fs button:active { background:var(--ink); color:#fff } .fs small { display:block }
+.fs .s6 { grid-column:4 }
+.log { height:420px; overflow:auto; width:100%; border:1px solid var(--line); border-radius:10px } .log table { font-size:.92rem } .log th { position:sticky; top:0 }
+.log td { font-variant-numeric:tabular-nums; vertical-align:top } .log td:nth-child(4) { white-space:nowrap } .log .in td { background:#e8f1fb } .log .info td { color:var(--soft) }
+@media (max-width:1000px) { .sim,.cols { grid-template-columns:minmax(0,1fr) } }
+@media (max-width:760px) { .split { grid-template-columns:minmax(0,1fr) } .split > .list { max-height:220px; overflow:auto } main,header.top,.status { padding-left:16px; padding-right:16px } }
+</style>
+</head>
+<body>
+<header class="top"><strong>P4 Midi Editor</strong><nav id="nav" aria-label="Pages"></nav><button class="main" id="saveP4">Save to P4</button></header>
+<div class="status" id="status"></div>
+<main id="main" tabindex="-1"></main>
+<input type="file" id="file" accept=".json,application/json" hidden>
+
+<script id="core">
+// Pure logic: no DOM, no network. tools/test_editor.mjs runs this block in Node.
+const Core = (() => {
+  const isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+  const isHex = v => typeof v === 'string' && /^[0-9a-f]{6}$/i.test(v);
+  const clone = v => JSON.parse(JSON.stringify(v));
+  const COLORS = ['4caf50', '1976d2', 'ffc107', 'd32f2f'];
+  const DEFAULT_COLOR = '8a9099';
+  const TYPES = { '': 'No on/off', pcZeroOff: 'PC 0 = off', ccOnOff: 'CC on/off', selector: 'Steps through named presets' };
+  const PEDAL_TYPES = { toggle: 'On / off', momentary: 'While pressed', send: 'Send once' };
+
+  const defaultDevices = () => [
+    { name: 'VP4', ch: 1, color: '4a4e56' },
+    { name: 'Clean', ch: 2, color: 'ffffff', type: 'pcZeroOff' },
+    { name: 'Brothers AM', short: 'Bros AM', ch: 3, color: '582c83', pcNames: {}, ccNames: {}, type: 'pcZeroOff' },
+    { name: 'uLoop', ch: 4, color: '8a9099' },
+    { name: 'Brothers 82', short: 'Bros 82', ch: 6, color: '1565c0', type: 'pcZeroOff' },
+    { name: 'H9', ch: 8, color: '000000', type: 'ccOnOff', cc: 3 },
+    { name: 'Imperial', ch: 14, color: 'ebe0ce', type: 'selector', pcNames: { 0: 'Rhythm', 1: 'Tremolo', 2: 'Reverb' } },
+  ];
+  const newPreset = i => ({ name: '', color: COLORS[i], messages: [] });
+  const newSong = slot => ({ slot, name: 'New song', tempo: 120, clock: true, onLoad: [], onLeave: [], presets: [0, 1, 2, 3].map(newPreset) });
+  const emptyConfig = () => ({ version: 1, midi: { rxChannel: 16, sceneCC: 34, vp4Channel: 1, tunerCC: 35 },
+    devices: defaultDevices(), songs: [], setlists: [{ name: 'All songs', slots: [] }], pedals: [] });
+
+  function example() {
+    const c = emptyConfig();
+    ['Example one', 'Example two', 'Example three'].forEach((name, i) => {
+      const s = newSong(i); s.name = name; s.tempo = [86, 104, 65][i];
+      ['Clean', 'Crunch', 'Bridge', 'Lead'].forEach((n, p) => { s.presets[p].name = n;
+        s.presets[p].messages = [['pc', 14, p === 2 ? 1 : 0], ['pc', 2, 1], ['pc', 3, p ? p : 0], ['pc', 6, p === 3 ? 2 : 0], p === 2 ? ['pc', 8, 5] : ['cc', 8, 3, 0]]; });
+      c.songs.push(s); c.setlists[0].slots.push(i);
+    });
+    c.pedals.push({ name: 'Clean on/off', type: 'toggle', on: [['cc', 2, 102, 127]], off: [['cc', 2, 102, 0]] });
+    return c;
+  }
+
+  // ---- open -------------------------------------------------------------
+  const goodMsg = m => Array.isArray(m) && isInt(m[1], 1, 16) && isInt(m[2], 0, 127) &&
+    ((m[0] === 'pc' && m.length === 3) || (m[0] === 'cc' && m.length === 4 && isInt(m[3], 0, 127)));
+
+  // Repairs the structure so that the editor can show it. Everything it changes is reported. Unknown fields stay.
+  function normalize(src) {
+    const notes = [], c = clone(src);
+    const list = (o, k, where) => { if (o[k] === undefined) o[k] = []; else if (!Array.isArray(o[k])) { notes.push(`${where}: "${k}" was not a list and was emptied`); o[k] = []; } };
+    const msgs = (o, k, where) => { list(o, k, where); const n = o[k].length; o[k] = o[k].filter(goodMsg); if (o[k].length < n) notes.push(`${where}: removed ${n - o[k].length} unreadable message(s) from "${k}"`); };
+    const objs = (o, k, where) => { list(o, k, where); const n = o[k].length; o[k] = o[k].filter(isObj); if (o[k].length < n) notes.push(`${where}: removed ${n - o[k].length} unreadable entries from "${k}"`); };
+    const str = (o, k, where) => { if (o[k] === undefined || o[k] === null) o[k] = ''; else if (typeof o[k] !== 'string') { notes.push(`${where}: "${k}" was not text`); o[k] = String(o[k]); } };
+    const color = (o, def, where) => { if (o.color === undefined) o.color = def; else if (!isHex(o.color)) { notes.push(`${where}: unreadable colour replaced`); o.color = def; } };
+    const base = emptyConfig();
+    if (!isObj(c.midi)) c.midi = {};
+    for (const [k, d] of Object.entries(base.midi)) if (!isInt(c.midi[k], /Channel/.test(k) ? 1 : 0, /Channel/.test(k) ? 16 : 127)) { notes.push(`MIDI settings: "${k}" set to ${d}`); c.midi[k] = d; }
+    objs(c, 'devices', 'File'); objs(c, 'songs', 'File'); objs(c, 'setlists', 'File'); objs(c, 'pedals', 'File');
+    c.devices.forEach((d, i) => { const w = `Device ${i + 1}`; str(d, 'name', w); color(d, DEFAULT_COLOR, w); if (!isInt(d.ch, 1, 16)) { notes.push(`${w}: channel set to 1`); d.ch = 1; }
+      if (d.short !== undefined) str(d, 'short', w);
+      for (const k of ['pcNames', 'ccNames']) if (d[k] !== undefined && !isObj(d[k])) { notes.push(`${w}: unreadable "${k}" removed`); delete d[k]; }
+        else if (d[k]) for (const n of Object.keys(d[k])) if (!/^\d+$/.test(n) || +n > 127 || typeof d[k][n] !== 'string') { notes.push(`${w}: name for "${n}" removed`); delete d[k][n]; } });
+    const used = new Set();
+    c.songs.forEach((s, i) => { const w = `Song ${i + 1}`; str(s, 'name', w); msgs(s, 'onLoad', w); msgs(s, 'onLeave', w); objs(s, 'presets', w);
+      if (typeof s.tempo !== 'number' || !Number.isFinite(s.tempo)) { if (s.tempo !== undefined) notes.push(`${w}: unreadable tempo`); s.tempo = 0; }
+      if (typeof s.clock !== 'boolean') s.clock = s.tempo > 0;
+      while (s.presets.length < 4) s.presets.push(newPreset(s.presets.length));
+      s.presets.forEach((p, n) => { str(p, 'name', w); color(p, COLORS[n % 4], `${w} preset ${n + 1}`); msgs(p, 'messages', `${w} preset ${n + 1}`); });
+      if (!isInt(s.slot, 0, 127) || used.has(s.slot)) { const f = freeSlot(used); notes.push(`${w}: slot ${s.slot} was invalid or taken, moved to ${f}`); s.slot = f; }
+      used.add(s.slot); });
+    c.setlists.forEach((l, i) => { str(l, 'name', `Setlist ${i + 1}`); list(l, 'slots', `Setlist ${i + 1}`); l.slots = l.slots.filter(n => isInt(n, 0, 127)); });
+    if (!c.setlists.length) c.setlists.push({ name: 'All songs', slots: c.songs.map(s => s.slot).sort((a, b) => a - b) });
+    c.pedals.forEach((p, i) => { const w = `Pedal button ${i + 1}`; str(p, 'name', w); msgs(p, 'on', w); msgs(p, 'off', w); if (!Object.hasOwn(PEDAL_TYPES, p.type)) p.type = 'toggle'; });
+    return { config: c, notes };
+  }
+  const freeSlot = used => { for (let i = 0; i < 128; i++) if (!used.has(i)) return i; throw new Error('All 128 song slots are used'); };
+
+  function open(text) {
+    let j; try { j = JSON.parse(text.replace(/^\uFEFF/, '')); } catch (e) { throw new Error(`This is not a valid JSON file (${e.message})`); }
+    if (!isObj(j)) throw new Error('This JSON file is not a P4 configuration or a Bridge 6 export');
+    if (Array.isArray(j.bankSettings)) return { kind: 'Bridge 6 export', ...importBridge(j.bankSettings) };
+    if (Array.isArray(j.banks)) { const all = []; j.banks.forEach(b => { if (isObj(b) && isInt(b.index, 0, 127)) all[b.index] = b; }); return { kind: 'older P4 file (Bridge 6 format)', ...importBridge(all) }; }
+    if (j.version === 1) return { kind: 'P4 configuration', ...normalize(j) };
+    if (typeof j.version === 'number') throw new Error(`This file has version ${j.version}. This editor only knows version 1`);
+    throw new Error('This JSON file is not a P4 configuration or a Bridge 6 export');
+  }
+
+  // ---- Bridge 6 import, spec section 8 -----------------------------------
+  const ascii = t => String(t ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7e]/g, '?').trim();
+  function importBridge(banks) {
+    const c = emptyConfig(), notes = [], cut = [];
+    let smart = 0, kept = 0;
+    const raw = v => Array.isArray(v) ? v : Array.isArray(v?.messages) ? v.messages : [];
+    const conv = (v, where) => raw(v).flatMap(m => {
+      const st = m?.statusByte, hi = st & 0xf0, ch = (st & 15) + 1;
+      if (st === 0x70) { smart++; return []; }
+      const out = hi === 0xc0 ? ['pc', ch, m.dataByte1] : hi === 0xb0 ? ['cc', ch, m.dataByte1, m.dataByte2] : null;
+      if (out && goodMsg(out)) return [out];
+      notes.push(`${where}: skipped a message that is not PC or CC`); return [];
+    });
+    const hex = (n, d) => isInt(n, 0, 0xffffff) ? n.toString(16).padStart(6, '0') : d;
+    for (let i = 0; i < banks.length; i++) {
+      const b = banks[i]; if (!b) continue;
+      const name = ascii(b.bankName);
+      if (!name || name === 'Bank') continue;
+      kept++;
+      const fs = Array.isArray(b.footswitches) ? b.footswitches : [], where = `Slot ${i} "${name}"`;
+      if (i === 99) { notes.push(`${where}: PC test bank, left out`); continue; }
+      if (i >= 97) {
+        fs.forEach(f => {
+          const label = ascii(f.name), w = `${where}, "${label}"`;
+          const on = conv(f.toggleOnMessages, w), off = conv(f.toggleOffMessages, w), press = conv(f.pressMessages, w), rel = conv(f.releaseMessages, w);
+          if (f.primaryMode === 'sequential' || f.primaryMode === 'scrolling') { notes.push(`${w}: ${f.primaryMode} switches are not supported, left out`); return; }
+          if (!(on.length + off.length + press.length + rel.length)) return;
+          const p = { name: `${name} ${label}`.trim().slice(0, 24) };
+          if (on.length + off.length) Object.assign(p, { type: 'toggle', on: [...on, ...press], off: [...off, ...press] });
+          else Object.assign(p, { type: rel.length ? 'momentary' : 'send', on: press, off: rel });
+          if (p.type === 'toggle' && !p.off.length) notes.push(`${w}: has no message for off`);
+          c.pedals.push(p);
+        });
+        continue;
+      }
+      const tempo = b.midiClocks?.[0]?.tempo ?? b.tempo ?? 0;
+      const s = { slot: i, name: name.slice(0, 24), tempo, clock: tempo > 0, onLoad: conv(b.bankMessages, where), onLeave: [],
+        presets: [0, 1, 2, 3].map(n => { const f = fs[n] || {}, w = `${where} preset ${n + 1}`, on = conv(f.toggleOnMessages, w), pn = ascii(f.name);
+          if (pn.length === 8) cut.push(`${name} ${n + 1}: ${pn}`);
+          return { name: pn, color: hex(f.primaryColor, COLORS[n]), messages: on.length ? on : conv(f.pressMessages, w) }; }) };
+      if (!s.clock) notes.push(`${where}: imported as a song without clock`);
+      const t = fs[4] || {}, has = (cc, ...ls) => ls.some(l => raw(l).some(m => m.statusByte === 0xb0 && m.dataByte1 === cc));
+      if (!has(100, t.toggleOnMessages, t.pressMessages) || !has(35, t.holdMessages, t.secondaryToggleOnMessages)) notes.push(`${where}: switch 5 "${ascii(t.name)}" was not the usual mute + tuner; switch 5 is always the tuner now`);
+      c.songs.push(s); c.setlists[0].slots.push(i);
+    }
+    if (!kept) throw new Error('This Bridge 6 export has no named banks');
+    const chs = new Set(c.devices.map(d => d.ch));
+    for (const [m] of allMessages(c)) if (!chs.has(m[1])) { chs.add(m[1]); c.devices.push({ name: `Channel ${m[1]}`, ch: m[1], color: DEFAULT_COLOR }); notes.push(`Channel ${m[1]} is used but has no device: added one`); }
+    if (smart) notes.push(`${smart} switch and bank commands left out; the P4 has fixed rules for them`);
+    if (cut.length) notes.push(`These preset names have 8 characters and were probably cut off by the Bridge: ${cut.join('; ')}`);
+    return { config: c, notes, banks: kept };
+  }
+
+  function* allMessages(c) {
+    for (const s of c.songs) { for (const m of s.onLoad) yield [m, s]; for (const p of s.presets) for (const m of p.messages) yield [m, s]; for (const m of s.onLeave) yield [m, s]; }
+    for (const p of c.pedals) for (const m of [...p.on, ...p.off]) yield [m, p];
+  }
+
+  // ---- checks -------------------------------------------------------------
+  function validate(c) {
+    const out = [], add = (level, where, text, go) => out.push({ level, where, text, go });
+    const E = 'error', W = 'warning';
+    const name = (v, max, where, go, need = true) => { if (need && !v.trim()) add(E, where, 'has no name', go); if (v.length > max) add(E, where, `name is longer than ${max} characters`, go);
+      if (/[^\x20-\x7e]/.test(v)) add(W, where, `"${v}" has characters that the P4 screen may not show`, go); };
+    const m = c.midi;
+    if (m.rxChannel === m.vp4Channel) add(E, 'MIDI settings', 'the P4 and the VP4 must use different channels', { page: 'devices' });
+    if (m.sceneCC === m.tunerCC) add(E, 'MIDI settings', 'scene CC and tuner CC must differ', { page: 'devices' });
+    const chs = new Map();
+    c.devices.forEach((d, i) => { const go = { page: 'devices', device: i }, w = d.name || `Device ${i + 1}`; name(d.name, 24, w, go); if (d.short) name(d.short, 10, `${w}, short name`, go, false);
+      if (!d.short && d.name.length > 10) add(W, w, 'needs a short name, its name is longer than 10 characters', go);
+      if (chs.has(d.ch)) add(E, w, `uses channel ${d.ch}, like ${chs.get(d.ch)}`, go); chs.set(d.ch, w);
+      if (d.ch === m.rxChannel) add(W, w, `uses channel ${d.ch}, where the P4 listens to the VP4`, go);
+      if (d.type && !TYPES[d.type]) add(E, w, `unknown type "${d.type}"`, go);
+      if (d.type === 'ccOnOff' && !isInt(d.cc, 0, 127)) add(E, w, 'needs a CC number for on/off', go);
+      if (d.type === 'selector' && !Object.keys(d.pcNames || {}).length) add(W, w, 'has no named presets to step through', go); });
+    const slots = new Set();
+    c.songs.forEach((s, i) => { const go = { page: 'songs', song: i }, w = s.name || `Song in slot ${s.slot}`; name(s.name, 24, w, go);
+      if (slots.has(s.slot)) add(E, w, `slot ${s.slot} is used twice`, go); slots.add(s.slot);
+      if (s.presets.length !== 4) add(E, w, 'must have exactly 4 presets', go);
+      if (s.clock && !(s.tempo >= 20 && s.tempo <= 300)) add(E, w, 'tempo must be 20 to 300 bpm when the clock is on', go);
+      s.presets.forEach((p, n) => name(p.name, 24, `${w}, preset ${n + 1}`, { ...go, part: n + 1 }, false));
+      const seen = new Set();
+      for (const l of [s.onLoad, ...s.presets.map(p => p.messages), s.onLeave]) for (const x of l) { const vp4 = x[1] === m.vp4Channel && (x[0] === 'pc' || x[2] === m.sceneCC || x[2] === m.tunerCC);
+        const t = !chs.has(x[1]) ? `sends to channel ${x[1]}, which has no device` : vp4 ? 'sends a preset, scene or tuner message to the VP4; the P4 does that itself' : '';
+        if (t && !seen.has(t)) { seen.add(t); add(W, w, t, go); } } });
+    if (!c.songs.length) add(W, 'Songs', 'there are no songs yet', { page: 'songs' });
+    c.setlists.forEach((l, i) => { const go = { page: 'setlists', setlist: i }; name(l.name, 24, l.name || `Setlist ${i + 1}`, go);
+      const miss = l.slots.filter(n => !slots.has(n)); if (miss.length) add(W, l.name, `has slots without a song: ${miss.join(', ')}`, go);
+      if (new Set(l.slots).size < l.slots.length) add(W, l.name, 'has a song more than once; previous and next always start from the first one', go); });
+    c.pedals.forEach((p, i) => { const go = { page: 'pedals', pedal: i }, w = p.name || `Pedal button ${i + 1}`; name(p.name, 24, w, go); if (!p.on.length) add(W, w, 'sends nothing', go);
+      if ([...p.on, ...p.off].some(x => !chs.has(x[1]))) add(W, w, 'sends to a channel without a device', go); });
+    return out.sort((a, b) => (a.level === W) - (b.level === W));
+  }
+
+  // ---- names and colours --------------------------------------------------
+  const device = (c, ch) => c.devices.find(d => d.ch === ch);
+  const shortName = d => d.short || d.name;
+  function describe(c, m) {
+    const d = device(c, m[1]), who = d ? shortName(d) : `ch ${m[1]}`;
+    if (m[0] === 'pc') return `${who}: ${d?.pcNames?.[m[2]] || `PC ${m[2]}`}`;
+    return `${who}: ${d?.ccNames?.[m[2]] || `CC ${m[2]}`} = ${m[3]}`;
+  }
+  const bytes = m => (m[0] === 'pc' ? [0xbf + m[1], m[2]] : [0xaf + m[1], m[2], m[3]]).map(b => b.toString(16).toUpperCase().padStart(2, '0')).join(' ');
+  const rgb = h => [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16));
+  const lum = h => { const [r, g, b] = rgb(h).map(v => (v /= 255) <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
+  const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + .05) / (y + .05); };
+  const DEEP = { '4caf50': '1f7a2e', '1976d2': '1565c0', ffc107: '9a6200', d32f2f: 'c62828' };
+  function deep(h) { h = h.toLowerCase(); if (DEEP[h]) return DEEP[h]; const c = rgb(h); let f = 1, o = h;
+    while (contrast(o, 'ffffff') < 4.5) { f -= .02; o = c.map(v => Math.floor(v * f).toString(16).padStart(2, '0')).join(''); } return o; }
+  const textOn = h => contrast(h, '18191d') >= contrast(h, 'ffffff') ? '18191d' : 'ffffff';
+
+  // ---- simulator, spec section 4 and 5.4 -----------------------------------
+  class Sim {
+    constructor(config, { now = 0, setlist = 0, vp4Answers = true } = {}) {
+      Object.assign(this, { c: config, now, setlist, vp4Answers, log: [], sent: [], state: new Map(), hand: new Map(), queue: [], down: {}, taps: [],
+        tuner: false, pending: null, preset: -1, view: 'setlist', notice: '', noAnswer: false, waiting: true, pedalOn: new Set() });
+      this.slot = this.order()[0] ?? null; this.tempo = this.song()?.tempo || 0;
+    }
+    song(slot = this.slot) { return this.c.songs.find(s => s.slot === slot); }
+    order() { const l = (this.c.setlists[this.setlist]?.slots || []).filter((n, i, a) => this.song(n) && a.indexOf(n) === i); return l.length ? l : this.c.songs.map(s => s.slot).sort((a, b) => a - b); }
+    neighbour(step) { const o = this.order(); if (!o.length) return null; const i = o.indexOf(this.slot); return i < 0 ? o[step > 0 ? 0 : o.length - 1] : o[(((i + step) % o.length) + o.length) % o.length]; }
+    info(text) { this.log.push({ t: this.now, dir: 'info', text }); }
+    emit(m, why) {
+      this.log.push({ t: this.now, dir: 'out', m, text: why });
+      const s = this.state.get(m[1]) || { pc: null, cc: {} }; this.state.set(m[1], s);
+      if (m[0] === 'pc') { s.pc = m[2]; s.cc = { ...s.cc, 102: undefined, 103: undefined }; } else s.cc[m[2]] = m[3];
+      const v = this.c.midi;
+      if (m[1] !== v.vp4Channel || !this.vp4Answers) return;
+      if (m[0] === 'pc') this.queue.push({ at: this.now + 30, m: ['pc', v.rxChannel, m[2]] }, { at: this.now + 32, m: ['cc', v.rxChannel, v.sceneCC, 0] });
+      else if (m[2] === v.sceneCC) this.queue.push({ at: this.now + 20, m: ['cc', v.rxChannel, v.sceneCC, m[3]] });
+    }
+    sendList(list, why) { for (const m of list) { this.emit(m, why); const d = device(this.c, m[1]); if (m[0] === 'pc' && d?.type === 'ccOnOff' && isInt(d.cc, 0, 127)) this.emit(['cc', d.ch, d.cc, 127], `${why}, switches it on`); } }
+    toVp4(kind, val, why) { const v = this.c.midi; this.sent.push({ kind, val, t: this.now }); this.emit(kind === 'pc' ? ['pc', v.vp4Channel, val] : ['cc', v.vp4Channel, v.sceneCC, val], why); }
+    echo(kind, val) { this.sent = this.sent.filter(e => this.now - e.t < 500); const l = this.sent.filter(e => e.kind === kind); if (!l.length) return ''; if (l.at(-1).val === val) return 'latest'; return l.some(e => e.val === val) ? 'late' : ''; }
+    closeTuner() { if (!this.tuner) return; this.tuner = false; this.emit(['cc', this.c.midi.vp4Channel, this.c.midi.tunerCC, 0], 'tuner off'); }
+    loadPreset(n) { this.closeTuner(); this.waiting = false; this.notice = ''; this.preset = n; this.hand.clear(); this.pedalOn.clear(); const p = this.song().presets[n]; this.sendList(p.messages, `preset ${n + 1}${p.name ? ` "${p.name}"` : ''}`); }
+    loadSong(slot) {
+      this.pending = null; const s = this.song(slot);
+      if (!s) { this.notice = `No song in slot ${slot + 1}`; this.info(this.notice); return; }
+      this.closeTuner(); const old = this.song();
+      if (old && !this.waiting && slot !== this.slot) this.sendList(old.onLeave, `leave "${old.name}"`);
+      this.slot = slot; this.tempo = s.tempo; this.taps = [];
+      this.info(`Song "${s.name}", ${s.clock ? `clock ${s.tempo} bpm` : 'no clock'}`);
+      this.sendList(s.onLoad, `load "${s.name}"`); this.loadPreset(0);
+    }
+    requestSong(slot) { if (slot === null || slot === undefined) return; this.toVp4('pc', slot, 'ask the VP4 for the song'); this.pending = { slot, until: this.now + 500 }; this.notice = 'Loading...'; }
+    receive(m) {                                                  // MIDI IN
+      this.log.push({ t: this.now, dir: 'in', m, text: 'from the VP4' }); this.noAnswer = false; const v = this.c.midi;
+      if (m[1] !== v.rxChannel) return this.info(`Ignored: not on channel ${v.rxChannel}`);
+      if (m[0] === 'pc') { const e = this.echo('pc', m[2]);
+        if (e === 'late') return this.info('Ignored: late echo');
+        if (e === 'latest' && !this.pending) return this.info('Ignored: echo'); return this.loadSong(m[2]); }
+      if (m[2] !== v.sceneCC || m[3] > 3) return this.info('Ignored: not a scene message');
+      if (this.echo('scene', m[3]) === 'late') return this.info('Ignored: late echo');
+      if (!this.song()) return this.info('Ignored: no song is loaded');
+      if (this.preset === m[3]) return this.info(`Preset ${m[3] + 1} is already active`);
+      this.loadPreset(m[3]);
+    }
+    press(n) {                                                    // footswitch 1-6 down
+      if (this.down[n]) return; this.down[n] = { t: this.now, fired: false, active: this.preset === n - 1, before: [this.tempo, [...this.taps]] };
+      if (n <= 4) return this.playPreset(n - 1); if (n === 6) this.tap();
+    }
+    playPreset(i) { if (!this.song()) return this.info('No song is loaded'); this.loadPreset(i); this.toVp4('scene', i, 'scene to the VP4'); }
+    release(n) { this.tick(this.now); const d = this.down[n]; if (!d) return; delete this.down[n]; if (n === 5 && !d.fired) this.toggleTuner(); }
+    toggleTuner() { this.tuner = !this.tuner; this.emit(['cc', this.c.midi.vp4Channel, this.c.midi.tunerCC, this.tuner ? 127 : 0], `tuner ${this.tuner ? 'on' : 'off'}`); }
+    tap() { if (this.taps.length && this.now - this.taps.at(-1) > 2000) this.taps = []; this.taps = [...this.taps, this.now].slice(-5);
+      if (this.taps.length > 1) { const b = 60000 * (this.taps.length - 1) / (this.taps.at(-1) - this.taps[0]); if (Number.isFinite(b)) this.tempo = Math.round(Math.min(300, Math.max(20, b)) * 10) / 10; } }
+    tick(now) {
+      this.now = Math.max(this.now, now);
+      for (const [n, d] of Object.entries(this.down)) { if (d.fired) continue; const held = this.now - d.t;
+        if (n >= 5 && held >= 500) { d.fired = true; if (+n === 6) [this.tempo, this.taps] = d.before; this.requestSong(this.neighbour(+n === 5 ? -1 : 1)); }
+        if (n <= 4 && d.active && held >= 1000) { d.fired = true; this.view = this.view === 'setlist' ? 'pedals' : 'setlist'; } }
+      while (this.queue.length && this.queue[0].at <= this.now) this.receive(this.queue.shift().m);
+      if (this.pending && this.now >= this.pending.until) { const s = this.pending.slot; this.info('VP4 did not answer within 500 ms: song loaded here'); this.loadSong(s); this.notice = 'VP4 did not answer'; this.noAnswer = true; }
+    }
+    // Pedals view
+    tile(d) {
+      const s = this.state.get(d.ch), v = this.c.midi;
+      if (d.ch === v.vp4Channel) return { on: true, text: this.preset < 0 ? '-' : String(this.preset + 1), hint: 'scene' };
+      const pc = s?.pc ?? null, label = pc === null ? '-' : d.pcNames?.[pc] || String(pc);
+      if (d.type === 'pcZeroOff') { const off = pc === 0 || (s?.cc[102] === 0 && s?.cc[103] === 0); return { on: !off && !!s, text: off ? 'Off' : label, hint: this.hand.get(d.ch) === 'none' ? 'not in song' : off ? 'tap for on' : 'preset' }; }
+      if (d.type === 'ccOnOff') { const x = s?.cc[d.cc]; return { on: x > 0, text: x === 0 ? 'Off' : x > 0 && pc === null ? 'On' : label, hint: x > 0 ? 'preset' : 'tap for on' }; }
+      if (d.type === 'selector') return { on: true, text: label, hint: 'tap to change' };
+      return { on: !!s, text: label, hint: '' };
+    }
+    tapTile(d) {
+      const t = this.tile(d), why = `${shortName(d)} by hand`;
+      if (d.type === 'pcZeroOff') {
+        if (t.on) this.emit(['pc', d.ch, 0], why);
+        else { const s = this.song(), of = l => l.filter(m => m[0] === 'pc' && m[1] === d.ch && m[2] > 0).map(m => m[2]);
+          const pc = of(s?.presets[this.preset]?.messages || []).at(-1) ?? of(s ? [...s.onLoad, ...s.presets.flatMap(p => p.messages), ...s.onLeave] : [])[0];
+          if (pc === undefined) { this.hand.set(d.ch, 'none'); return this.info(`${shortName(d)}: not in song`); } this.emit(['pc', d.ch, pc], why); }
+      } else if (d.type === 'ccOnOff') this.emit(['cc', d.ch, d.cc, t.on ? 0 : 127], why);
+      else if (d.type === 'selector') { const n = Object.keys(d.pcNames || {}).map(Number).sort((a, b) => a - b); if (!n.length) return; const pc = this.state.get(d.ch)?.pc ?? -1; this.emit(['pc', d.ch, n.find(x => x > pc) ?? n[0]], why); }
+      else return;
+      this.hand.set(d.ch, `${shortName(d)} ${this.tile(d).text}`);
+    }
+    byHand() { return [...this.hand.values()].filter(v => v !== 'none').join(', '); }
+    pedal(i, down) { const p = this.c.pedals[i], why = `button "${p.name}"`; if (p.type === 'momentary') return this.sendList(down ? p.on : p.off, why); if (!down) return;
+      if (p.type === 'send') return this.sendList(p.on, why); const on = !this.pedalOn.has(i); on ? this.pedalOn.add(i) : this.pedalOn.delete(i); this.sendList(on ? p.on : p.off, `${why} ${on ? 'on' : 'off'}`); }
+  }
+
+  return { open, normalize, validate, example, emptyConfig, newSong, freeSlot, describe, bytes, device, shortName, deep, textOn, contrast, clone, Sim, TYPES, PEDAL_TYPES, DEFAULT_COLOR, isInt };
+})();
+</script>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const KEY = 'p4-midi-editor';
+const PAGES = { songs: 'Songs', setlists: 'Setlists', devices: 'Devices', pedals: 'Pedal buttons', test: 'Test', backup: 'Files and P4' };
+const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } } };
+let cfg = null, fileName = '', notes = [], kind = '', saved = '', stored = true, undo = [], snap = '', lastTouch = 0, live = [], sim = null, timer = 0;
+const at = { page: 'backup', song: 0, part: 1, device: 0, setlist: 0, pedal: 0, side: 'on' };
+
+// All text goes in as text nodes, so names from a file can never become markup.
+function h(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) { if (k === 'aria-pressed') { e.setAttribute(k, String(v)); continue; } if (v === undefined || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'style') e.style.cssText = v; else if (k === 'value' || k === 'checked' || k === 'disabled') e[k] = v; else e.setAttribute(k, v === true ? '' : v); }
+  e.append(...kids.flat(9).filter(k => k !== null && k !== undefined && k !== false)); return e;
+}
+const say = (t, bad) => { const s = $('say'); if (s) { s.textContent = t; s.className = bad ? 'say err' : 'say'; } };
+const bound = (fn, el) => { live.push(() => fn(el)); fn(el); return el; };
+
+function touch(step) {                                    // call after every change of cfg
+  const now = Date.now(), s = JSON.stringify(cfg);
+  if (s === snap) return;
+  if (step || now - lastTouch > 800) { undo.push(snap); if (undo.length > 60) undo.shift(); }
+  lastTouch = step ? 0 : now; snap = s; sim = null; keep(); if (!step) live.forEach(f => f()); status();   // after a step the caller renders
+}
+const keep = () => { stored = store.set(KEY, JSON.stringify({ cfg, fileName, saved: snap === saved })); };
+const change = fn => () => { fn(); touch(true); render(); };
+
+function load(text, name) {
+  const r = Core.open(text), before = snap;
+  cfg = r.config; notes = r.notes; kind = r.kind; fileName = name; if (before) undo.push(before);
+  snap = JSON.stringify(cfg); saved = kind === 'P4 configuration' && !notes.length ? snap : ''; sim = null; Object.assign(at, { song: 0, part: 1, device: 0, setlist: 0, pedal: 0, page: 'backup' }); keep(); render();
+  say(`Opened ${name}`);
+}
+async function openFile(f) { if (!f) return; try { load(await f.text(), f.name); } catch (e) { say(e.message, true); } }
+function download() {
+  const d = new Date(), p = n => String(n).padStart(2, '0'), name = `p4-config-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.json`;
+  const url = URL.createObjectURL(new Blob([JSON.stringify(cfg, null, 1) + '\n'], { type: 'application/json' }));
+  h('a', { href: url, download: name }).click(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+  saved = snap; keep(); status(); say(`Saved ${name}`);
+}
+
+// ---- device: GET and PUT /api/config, see editor/README.md ----
+const address = () => store.get(KEY + '-address') || 'http://192.168.4.1';
+async function p4(method) {
+  const base = address().replace(/\/+$/, ''), opt = { method, cache: 'no-store', signal: AbortSignal.timeout(8000) };
+  if (location.protocol === 'https:') opt.targetAddressSpace = 'local';      // lets Chrome ask for access to the local network
+  if (method === 'PUT') { opt.body = JSON.stringify(cfg); opt.headers = { 'Content-Type': 'application/json' }; }
+  let r; try { r = await fetch(base + '/api/config', opt); } catch { throw new Error(`No answer from the P4 at ${base}`); }
+  if (!r.ok) throw new Error(`The P4 answered with error ${r.status}${method === 'PUT' ? '. Nothing was confirmed as saved' : ''}`);
+  return r.text();
+}
+async function readP4() { say('Reading from the P4...'); try { load(await p4('GET'), 'P4'); } catch (e) { say(e.message, true); } }
+async function writeP4() {
+  if (!cfg) return go({ page: 'backup' });
+  if (Core.validate(cfg).some(p => p.level === 'error')) { go({ page: 'backup' }); return say('Fix the errors first, then save to the P4', true); }
+  say('Saving to the P4...'); const sending = snap;
+  try { await p4('PUT'); saved = sending; keep(); status(); say('Saved to the P4'); } catch (e) { say(e.message, true); }
+}
+
+// ---- small form parts ----
+const field = (label, el) => h('label', { class: 'f' }, label, el);
+const text = (o, k, max, extra = {}) => h('input', { value: o[k] ?? '', maxlength: max, ...extra, oninput: e => { o[k] = e.target.value; if (extra.optional && !o[k]) delete o[k]; touch(); } });
+function num(get, set, lo, hi, extra = {}) {
+  return h('input', { type: 'number', min: lo, max: hi, step: extra.step || 1, value: get(), ...extra,
+    oninput: e => { const v = e.target.value === '' ? NaN : Number(e.target.value), ok = v >= lo && v <= hi && (extra.step || Number.isInteger(v)) && set(v) !== false; e.target.setAttribute('aria-invalid', !ok); if (ok) touch(); },
+    onblur: e => { if (e.target.getAttribute('aria-invalid') === 'true') { e.target.value = get(); e.target.setAttribute('aria-invalid', false); say(`Allowed: ${lo} to ${hi}${extra.unique ? ', not used twice' : ''}. The old value is back`, true); } } });
+}
+const pick = (value, options, set, extra = {}) => { const s = h('select', { ...extra, onchange: e => { set(e.target.value); touch(true); render(); } }, Object.entries(options).map(([v, t]) => h('option', { value: v }, t))); s.value = value; return s; };
+const color = (o, label) => h('input', { type: 'color', value: '#' + o.color, 'aria-label': label, oninput: e => { o.color = e.target.value.slice(1); touch(); } });
+const icon = (t, label, fn, disabled) => h('button', { class: 'icon', title: label, 'aria-label': label, disabled, onclick: fn }, t);
+const mover = (list, i, what) => [icon('↑', `Move ${what} up`, change(() => list.splice(i - 1, 0, ...list.splice(i, 1))), i === 0), icon('↓', `Move ${what} down`, change(() => list.splice(i + 1, 0, ...list.splice(i, 1))), i === list.length - 1)];
+const table = (heads, rows) => h('div', { class: 'tbl' }, h('table', {}, h('thead', {}, h('tr', {}, heads.map(t => h('th', { scope: 'col' }, t)))), h('tbody', {}, rows)));
+
+function messages(list) {
+  const rows = list.map((m, i) => {
+    const devs = Object.fromEntries(cfg.devices.map(d => [d.ch, d.name || `Channel ${d.ch}`])); if (!devs[m[1]]) devs[m[1]] = `Channel ${m[1]} (no device)`;
+    const n = `message ${i + 1}`;
+    return h('tr', {}, h('td', {}, pick(m[1], devs, v => { m[1] = +v; }, { 'aria-label': `Device of ${n}` })),
+      h('td', { class: 'num' }, pick(m[0], { pc: 'PC', cc: 'CC' }, v => { m[0] = v; if (v === 'cc') m[3] = 127; else m.length = 3; }, { 'aria-label': `Type of ${n}` })),
+      h('td', { class: 'num' }, num(() => m[2], v => { m[2] = v; }, 0, 127, { 'aria-label': `Number of ${n}` })),
+      h('td', { class: 'num' }, m[0] === 'cc' ? num(() => m[3], v => { m[3] = v; }, 0, 127, { 'aria-label': `Value of ${n}` }) : null),
+      bound(e => { const d = Core.device(cfg, m[1]); e.textContent = (m[0] === 'pc' ? d?.pcNames?.[m[2]] || (d?.type === 'pcZeroOff' && m[2] === 0 ? 'Off' : '') : d?.ccNames?.[m[2]]) || ''; }, h('td', { class: 'name' })),
+      h('td', { class: 'act' }, mover(list, i, n), icon('✕', `Delete ${n}`, change(() => list.splice(i, 1)))));
+  });
+  const add = change(() => { const l = list.at(-1); list.push(l ? [...l] : ['pc', (cfg.devices.find(d => d.ch !== cfg.midi.vp4Channel) || { ch: 2 }).ch, 0]); });
+  return [list.length ? h('div', { class: 'wide' }, table(['Device', 'Message', 'Number', 'Value', 'Name', ''], rows)) : h('p', { class: 'soft' }, 'Nothing is sent.'), h('button', { onclick: add }, 'Add a message')];
+}
+
+// ---- pages ----
+const views = {
+  songs() {
+    const order = cfg.songs.map((s, i) => i).sort((a, b) => cfg.songs[a].slot - cfg.songs[b].slot), s = cfg.songs[at.song = Math.min(at.song, Math.max(0, cfg.songs.length - 1))];
+    const addSong = copy => () => { let slot; try { slot = Core.freeSlot(new Set(cfg.songs.map(x => x.slot))); } catch (e) { return say(e.message, true); }
+      const n = copy ? { ...Core.clone(copy), slot, name: (copy.name + ' copy').slice(0, 24) } : Core.newSong(slot); cfg.songs.push(n); cfg.setlists[0]?.slots.push(slot); at.song = cfg.songs.length - 1; at.part = 1; touch(true); render(); };
+    const side = h('div', { class: 'list' }, order.map(i => h('button', { 'aria-pressed': i === at.song, onclick: () => { at.song = i; at.part = 1; render(); } }, bound(e => { e.textContent = cfg.songs[i].slot + 1; }, h('span', { class: 'n' })), bound(e => { e.textContent = cfg.songs[i].name || '(no name)'; }, h('span')))),
+      h('button', { style: 'border-color:var(--line);margin-top:8px', onclick: addSong() }, 'Add a song'));
+    if (!s) return h('div', { class: 'split' }, side, h('p', {}, 'No songs yet. Add one, or open a file under "Files and P4".'));
+    const setSlot = v => { if (cfg.songs.some(x => x !== s && x.slot === v)) return false; for (const l of cfg.setlists) l.slots = l.slots.map(n => n === s.slot ? v : n); s.slot = v; };
+    const p = s.presets[at.part - 1], list = at.part === 0 ? s.onLoad : at.part === 5 ? s.onLeave : p.messages;
+    const step = (n, label, l) => { const pr = s.presets[n - 1], on = at.part === n; return bound(e => { const c = pr ? pr.color : '18191d'; e.style.borderColor = pr || on ? '#' + c : ''; e.style.background = on ? '#' + Core.deep(c) : ''; e.replaceChildren(h('span', {}, pr ? `${n}  ${pr.name || '(no name)'}` : label), h('span', {}, String(l.length))); }, h('button', { 'aria-pressed': on, onclick: () => { at.part = n; render(); } })); };
+    return h('div', { class: 'split' }, side, h('div', { class: 'stack' },
+      h('div', { class: 'row wide' }, h('label', { class: 'f big', style: 'flex:1 1 280px' }, 'Song name', text(s, 'name', 24)),
+        h('label', { class: 'f', style: 'width:110px' }, 'VP4 sends PC', num(() => s.slot, setSlot, 0, 127, { unique: true })),
+        h('label', { class: 'f', style: 'width:110px' }, 'Tempo (bpm)', num(() => s.tempo, v => { s.tempo = v; }, s.clock ? 20 : 0, 300, { step: 'any', disabled: !s.clock })),
+        h('label', { class: 'c' }, h('input', { type: 'checkbox', checked: s.clock, onchange: e => { s.clock = e.target.checked; if (s.clock && s.tempo < 20) s.tempo = 120; touch(true); render(); } }), 'Send clock')),
+      h('div', { class: 'cols wide' },
+        h('div', { class: 'stack' }, h('h2', {}, at.part === 0 ? 'When this song loads' : at.part === 5 ? 'When you leave this song' : `Preset ${at.part}`),
+          p && h('div', { class: 'row' }, field('Preset name', text(p, 'name', 24)), field('Colour', color(p, 'Preset colour'))), messages(list)),
+        h('div', { class: 'stack' }, h('h2', {}, 'Order of sending'), h('div', { class: 'steps' }, step(0, 'When this song loads', s.onLoad), [1, 2, 3, 4].map(n => step(n, '', s.presets[n - 1].messages)), step(5, 'When you leave this song', s.onLeave)),
+          h('p', { class: 'soft' }, 'The number on the right is the count of messages. Preset 1 follows directly after the load messages.'),
+          h('div', { class: 'row' }, h('button', { onclick: () => { newSim(); sim.receive(['pc', cfg.midi.rxChannel, s.slot]); go({ page: 'test' }); } }, 'Test this song'), h('button', { onclick: addSong(s) }, 'Duplicate'),
+            h('button', { onclick: change(() => { cfg.songs.splice(at.song, 1); cfg.setlists.forEach(l => { l.slots = l.slots.filter(n => n !== s.slot); }); say(''); }) }, 'Delete song'))))));
+  },
+  setlists() {
+    const l = cfg.setlists[at.setlist = Math.min(at.setlist, cfg.setlists.length - 1)], name = n => cfg.songs.find(s => s.slot === n)?.name, free = [...cfg.songs].sort((a, b) => a.slot - b.slot).filter(s => !l.slots.includes(s.slot));
+    return h('div', { class: 'split' }, h('div', { class: 'list' }, cfg.setlists.map((x, i) => bound(e => { e.textContent = x.name || '(no name)'; }, h('button', { 'aria-pressed': i === at.setlist, onclick: () => { at.setlist = i; render(); } }))),
+      h('button', { style: 'border-color:var(--line);margin-top:8px', onclick: change(() => { cfg.setlists.push({ name: 'New setlist', slots: [] }); at.setlist = cfg.setlists.length - 1; }) }, 'Add a setlist')),
+      h('div', { class: 'stack' }, h('label', { class: 'f big' }, 'Setlist name', text(l, 'name', 24)), h('p', { class: 'soft' }, 'Previous and next on switches 5 and 6 follow this order.'),
+        l.slots.length ? h('div', { class: 'wide', style: 'max-width:640px' }, table(['', 'Song', 'PC', ''], l.slots.map((n, i) => h('tr', {}, h('td', { class: 'num' }, i + 1), h('td', {}, name(n) ?? '(no song in this slot)'), h('td', { class: 'num' }, n), h('td', { class: 'act' }, mover(l.slots, i, name(n) || `slot ${n}`), icon('✕', `Remove ${name(n) || `slot ${n}`} from the setlist`, change(() => l.slots.splice(i, 1)))))))) : h('p', {}, 'This setlist is empty. The P4 then uses all songs in slot order.'),
+        h('div', { class: 'row' }, free.length ? field('Add a song', pick('', { '': 'Choose...', ...Object.fromEntries(free.map(s => ['s' + s.slot, s.name])) }, v => { if (v) l.slots.push(+v.slice(1)); })) : null,
+          free.length ? h('button', { onclick: change(() => l.slots.push(...free.map(s => s.slot))) }, 'Add all') : null, cfg.setlists.length > 1 ? h('button', { onclick: change(() => cfg.setlists.splice(at.setlist, 1)) }, 'Delete setlist') : null)));
+  },
+  devices() {
+    const d = cfg.devices[at.device = Math.min(at.device, Math.max(0, cfg.devices.length - 1))], m = cfg.midi;
+    const names = (key, title, col, add) => { const o = d[key] || {}, nums = Object.keys(o).map(Number).sort((a, b) => a - b);
+      return [h('h2', {}, title), nums.length ? h('div', { class: 'wide' }, table([col, 'Name', ''], nums.map(n => h('tr', {}, h('td', { class: 'num' }, num(() => n, v => { if (v !== n && v in o) return false; if (v !== n) { o[v] = o[n]; delete o[n]; n = v; } }, 0, 127, { unique: true, 'aria-label': `${col} number` })), h('td', {}, h('input', { value: o[n], maxlength: 24, 'aria-label': `Name of ${col} ${n}`, oninput: e => { o[n] = e.target.value; touch(); } })), h('td', { class: 'act' }, icon('✕', `Delete the name of ${col} ${n}`, change(() => { delete o[n]; }))))))) : null,
+        h('button', { onclick: change(() => { const x = d[key] ||= {}; x[Core.freeSlot(new Set(Object.keys(x).map(Number)))] = ''; }) }, add)]; };
+    const setting = (k, label) => h('label', { class: 'f', style: 'width:150px' }, label, num(() => m[k], v => { m[k] = v; }, /Channel/.test(k) ? 1 : 0, /Channel/.test(k) ? 16 : 127));
+    return h('div', { class: 'cols' }, h('div', { class: 'stack' }, h('h1', {}, 'Devices'),
+      h('div', { class: 'wide' }, table(['Channel', 'Name', 'Short name on screen', 'Colour', ''], cfg.devices.map((x, i) => h('tr', { class: i === at.device ? 'sel' : '', onfocusin: () => { if (at.device !== i) { at.device = i; const c = document.activeElement?.closest('td')?.cellIndex ?? 1; render(); $('main').querySelectorAll('tbody tr')[i]?.cells[c]?.querySelector('input,button')?.focus(); } } },
+        h('td', { class: 'num' }, num(() => x.ch, v => { x.ch = v; }, 1, 16, { 'aria-label': 'Channel' })), h('td', {}, text(x, 'name', 24, { 'aria-label': 'Name' })), h('td', {}, text(x, 'short', 10, { 'aria-label': 'Short name', optional: true, placeholder: x.name.slice(0, 10) })), h('td', {}, color(x, `Colour of ${x.name}`)), h('td', { class: 'act' }, mover(cfg.devices, i, x.name), icon('✕', `Delete ${x.name}`, change(() => cfg.devices.splice(i, 1)))))))),
+      h('p', { class: 'soft' }, 'The order here is the order of the tiles in the Pedals view.'),
+      h('button', { onclick: change(() => { const used = new Set(cfg.devices.map(x => x.ch)); let ch = 1; while (used.has(ch) && ch < 16) ch++; cfg.devices.push({ name: 'New device', ch, color: Core.DEFAULT_COLOR }); at.device = cfg.devices.length - 1; }) }, 'Add a device'),
+      h('h2', { style: 'margin-top:16px' }, 'MIDI settings'), h('div', { class: 'row' }, setting('rxChannel', 'P4 listens on channel'), setting('vp4Channel', 'VP4 channel'), setting('sceneCC', 'Scene CC'), setting('tunerCC', 'Tuner CC'))),
+      d ? h('div', { class: 'stack' }, bound(e => { e.textContent = d.name || '(no name)'; }, h('h1')), field('Tap on its tile', pick(d.type || '', Core.TYPES, v => { if (v) d.type = v; else delete d.type; if (v === 'ccOnOff') d.cc ??= 0; else delete d.cc; })), d.type === 'ccOnOff' ? field('CC for on/off (0 / 127)', num(() => d.cc, v => { d.cc = v; }, 0, 127)) : null,
+        names('pcNames', 'Preset names', 'PC', 'Add a preset name'), names('ccNames', 'Control names', 'CC', 'Add a control name')) : null);
+  },
+  pedals() {
+    const p = cfg.pedals[at.pedal = Math.min(at.pedal, Math.max(0, cfg.pedals.length - 1))];
+    const side = h('div', { class: 'list' }, cfg.pedals.map((x, i) => bound(e => { e.textContent = x.name || '(no name)'; }, h('button', { 'aria-pressed': i === at.pedal, onclick: () => { at.pedal = i; render(); } }))), h('button', { style: 'border-color:var(--line);margin-top:8px', onclick: change(() => { cfg.pedals.push({ name: 'New button', type: 'toggle', on: [], off: [] }); at.pedal = cfg.pedals.length - 1; }) }, 'Add a button'));
+    return h('div', { class: 'split' }, side, p ? h('div', { class: 'stack' }, h('div', { class: 'row' }, h('label', { class: 'f big' }, 'Button name', text(p, 'name', 24)), field('Works as', pick(p.type, Core.PEDAL_TYPES, v => { p.type = v; })), h('div', { class: 'row' }, mover(cfg.pedals, at.pedal, p.name), h('button', { onclick: change(() => cfg.pedals.splice(at.pedal, 1)) }, 'Delete button'))),
+      h('h2', {}, { toggle: 'When switched on', momentary: 'When pressed', send: 'Sends' }[p.type]), messages(p.on), p.type !== 'send' ? [h('h2', { style: 'margin-top:16px' }, p.type === 'toggle' ? 'When switched off' : 'When released'), messages(p.off)] : null) : h('p', {}, 'These are the touch buttons on the Pedals screen of the menu. There are none yet.'));
+  },
+  backup() {
+    const probs = cfg ? Core.validate(cfg) : [];
+    const addr = h('input', { value: address(), 'aria-label': 'Address of the P4', onchange: e => store.set(KEY + '-address', e.target.value.trim()) });
+    return h('div', { class: 'cols' }, h('div', { class: 'stack' }, h('h1', {}, cfg ? 'Files and P4' : 'Open your settings'),
+      h('p', {}, 'Open a P4 backup or a Bridge 6 profile export. You can also drop the file anywhere on this page. Files stay on this computer.'),
+      h('div', { class: 'row' }, h('button', { class: cfg ? '' : 'main', onclick: () => $('file').click() }, 'Open a JSON file'), cfg ? h('button', { onclick: download }, 'Save as JSON file') : null, h('button', { onclick: () => load(JSON.stringify(Core.example()), 'example') }, 'Open the example'), h('button', { onclick: () => load(JSON.stringify(Core.emptyConfig()), 'new file') }, 'Start empty')),
+      h('h2', { style: 'margin-top:16px' }, 'P4 over Wi-Fi'), h('p', {}, 'Switch on the Wi-Fi editor on the P4 and connect this computer to its network. This needs the web editor firmware (phase 6), which does not exist yet.'),
+      h('div', { class: 'row' }, field('Address', addr), h('button', { onclick: readP4 }, 'Read from P4'), cfg ? h('button', { onclick: writeP4 }, 'Save to P4') : null),
+      cfg && notes.length ? [h('h2', { style: 'margin-top:16px' }, 'Notes from opening the file'), h('ul', { class: 'plain' }, notes.map(n => h('li', {}, n)))] : null),
+      cfg ? h('div', { class: 'stack' }, h('h2', {}, fileName || 'Current file'), h('p', {}, `${kind ? kind + ': ' : ''}${[[cfg.songs, 'song'], [cfg.setlists, 'setlist'], [cfg.devices, 'device'], [cfg.pedals, 'pedal button']].map(([l, t]) => `${l.length} ${t}${l.length === 1 ? '' : 's'}`).join(', ')}`),
+        h('h2', { style: 'margin-top:16px' }, probs.length ? 'To check' : 'No problems found'), probs.length ? h('div', { class: 'list wide' }, probs.map(p => h('button', { onclick: () => go(p.go) }, h('span', { class: p.level === 'error' ? 'err' : 'warn' }, p.level === 'error' ? 'Error ' : 'Check '), `${p.where}: ${p.text}`))) : null) : null);
+  },
+  test() {
+    if (!sim) newSim();
+    const lcd = h('div', { class: 'lcd' }), log = h('tbody'), box = h('div', { class: 'log', tabindex: 0, 'aria-label': 'MIDI log' }, h('table', {}, h('thead', {}, h('tr', {}, ['ms', '', 'Message', 'Bytes', 'Why'].map(t => h('th', { scope: 'col' }, t)))), log));
+    let shown = -1, drawn = '', beatOn = null; const S = () => sim;
+    const run = fn => () => { S().tick(performance.now()); fn(); draw(); };
+    const hold = (dn, up) => ({ onpointerdown: e => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); run(dn)(); }, onpointerup: run(up), onpointercancel: run(up), onkeydown: e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) { e.preventDefault(); run(dn)(); } }, onkeyup: e => { if (e.key === ' ' || e.key === 'Enter') run(up)(); }, onblur: run(up) });
+    const sw = (n, label) => { let dn = false; return h('button', { class: 's' + n, ...hold(() => { dn = true; S().press(n); }, () => { if (dn) { dn = false; S().release(n); } }) }, h('b', {}, n), h('small', {}, label)); };
+    const pedal = (p, i) => { let dn = false; return h('button', hold(() => { dn = true; S().pedal(i, true); }, () => { if (dn) { dn = false; S().pedal(i, false); } }), p.name || '(no name)'); };
+    const songName = n => S().song(n)?.name ?? '';
+    function draw() {
+      const s = S(), song = s.song(), o = s.order(), pos = o.indexOf(s.slot), light = s.view === 'pedals';
+      const key = JSON.stringify([s.slot, s.preset, s.view, s.tempo, s.tuner, s.notice, s.noAnswer, s.waiting, s.byHand(), [...s.hand.keys()], s.log.length, s.setlist]);
+      if (key !== drawn) { drawn = key;
+        const name = song?.name || 'No songs', size = Math.min(11.5, 150 / Math.max(1, name.length)), tap = fn => run(fn);
+        lcd.replaceChildren(h('div', { class: `in${light ? ' light' : ''}${s.waiting ? ' waiting' : ''}` },
+          h('div', { class: 'hd' }, h('div', {}, h('div', { class: 'a' }, 'Tuner'), h('div', { class: 'hint' }, `Hold: ${songName(s.neighbour(-1))}`)),
+            h('div', { class: 'tog' }, ['setlist', 'pedals'].map(v => h('button', { 'aria-pressed': s.view === v, onclick: tap(() => { s.view = v; }) }, v === 'setlist' ? 'Setlist' : 'Pedals'))),
+            h('div', { class: 'r' }, h('div', { style: 'font-size:2.4cqw' }, song?.clock ? h('span', { class: 'dot' }) : null, ' Tap ', h('span', { class: 'bpm' }, String(Math.round(s.tempo)))), h('div', { class: 'hint' }, `Hold: ${songName(s.neighbour(1))}`))),
+          light ? h('div', { class: 'mid' }, h('div', { class: 'cur', style: `font-size:${Math.min(5.5, size)}cqw` }, name), h('div', { class: 'tiles' }, cfg.devices.map(d => { const t = s.tile(d), bg = t.on ? d.color : '9da2a7'; return h('button', { style: `background:#${bg};color:#${Core.textOn(bg)}`, onclick: tap(() => s.tapTile(d)) }, h('span', {}, Core.shortName(d)), h('b', {}, t.text), h('span', { style: 'font-size:1.6cqw' }, t.hint)); })))
+            : h('div', { class: 'mid' }, h('button', { class: 'p', onclick: tap(() => s.requestSong(s.neighbour(-1))) }, songName(s.neighbour(-1))), h('div', { class: 'cur', style: `font-size:${size}cqw` }, name), h('button', { class: 'nx', onclick: tap(() => s.requestSong(s.neighbour(1))) }, songName(s.neighbour(1))), h('div', { class: 'nn' }, songName(s.neighbour(2)))),
+          h('div', { class: 'foot' }, h('span', {}, s.byHand() ? `By hand: ${s.byHand()}` : ''), h('span', {}, s.waiting ? 'Waiting for VP4' : s.notice), h('span', {}, light ? '' : `${pos < 0 ? '-' : pos + 1} / ${o.length}`)),
+          h('div', { class: 'ps' }, (song?.presets || []).slice(0, 4).map((p, i) => { const on = s.preset === i && !s.waiting; return h('button', { style: `border-color:#${p.color};${on ? `background:#${Core.deep(p.color)}` : ''}`, 'aria-pressed': on, onclick: tap(() => s.playPreset(i)) }, h('small', {}, i + 1), h('b', { style: p.name.length > 9 ? `font-size:${34 / p.name.length}cqw` : '' }, p.name)); })),
+          s.noAnswer ? h('div', { class: 'badge' }, 'VP4 not answering') : null, s.tuner ? h('div', { class: 'tuner' }, 'Tuner', h('small', {}, 'Press 5 to close')) : null));
+        beatOn = null; }
+      if (shown !== s.log.length) { if (shown < 0 || s.log.length < shown) { log.replaceChildren(); shown = 0; }
+        for (const e of s.log.slice(shown)) log.append(h('tr', { class: e.dir }, h('td', {}, Math.round(e.t - s.t0)), h('td', {}, e.dir === 'info' ? '' : e.dir.toUpperCase()), e.m ? [h('td', {}, e.dir === 'in' ? (e.m[0] === 'pc' ? `VP4 song PC ${e.m[2]}` : `VP4 CC ${e.m[2]} = ${e.m[3]}`) : Core.describe(cfg, e.m)), h('td', {}, Core.bytes(e.m)), h('td', {}, e.text)] : h('td', { colspan: 3 }, e.text)));
+        shown = s.log.length; box.scrollTop = box.scrollHeight; }
+      const on = !s.waiting && song?.clock && s.tempo > 0 && (s.now % (60000 / s.tempo)) < 90; if (on !== beatOn) { beatOn = on; lcd.querySelector('.dot')?.classList.toggle('on', !!on); }
+    }
+    timer = setInterval(() => { S().tick(performance.now()); draw(); }, 20); draw();
+    const songs = [...cfg.songs].sort((a, b) => a.slot - b.slot), pc = h('select', {}, songs.map(s => h('option', { value: s.slot }, `PC ${s.slot}  ${s.name}`)), h('option', { value: Core.freeSlot(new Set(songs.map(s => s.slot))) }, 'A slot without a song'));
+    const vp4 = m => run(() => S().receive(m));
+    return h('div', { class: 'sim' }, h('div', { class: 'stack' }, h('div', { class: 'wide' }, lcd), h('div', { class: 'fs' }, sw(5, 'Tuner, hold: previous'), sw(6, 'Tap, hold: next'), [1, 2, 3, 4].map(n => sw(n, `Preset ${n}`))),
+      cfg.pedals.length ? [h('h2', {}, 'Pedal buttons'), h('div', { class: 'row' }, cfg.pedals.map(pedal))] : null,
+      h('p', { class: 'soft' }, 'This simulates sections 4 and 5 of the spec. No MIDI leaves this page. The menu (5 and 6 together) is not simulated, and how the real VP4 answers is still an assumption until the phase 0 test.')),
+      h('div', { class: 'stack' }, h('h2', {}, 'From the VP4'), h('div', { class: 'row' }, field('Song', pc), h('button', { onclick: run(() => S().receive(['pc', cfg.midi.rxChannel, +pc.value])) }, 'Send PC')),
+        h('div', { class: 'row' }, [0, 1, 2, 3].map(n => h('button', { onclick: vp4(['cc', cfg.midi.rxChannel, cfg.midi.sceneCC, n]) }, `Scene ${n + 1}`))),
+        h('label', { class: 'c' }, h('input', { type: 'checkbox', checked: sim.vp4Answers, onchange: e => { S().vp4Answers = e.target.checked; } }), 'The VP4 answers'),
+        cfg.setlists.length > 1 ? field('Setlist', (() => { const x = h('select', { onchange: e => { S().setlist = +e.target.value; draw(); } }, cfg.setlists.map((l, i) => h('option', { value: i }, l.name))); x.value = sim.setlist; return x; })()) : null,
+        h('div', { class: 'row', style: 'width:100%;justify-content:space-between' }, h('h2', {}, 'MIDI log'), h('div', { class: 'row' }, h('button', { onclick: () => { S().log.length = 0; shown = -1; draw(); } }, 'Clear'), h('button', { onclick: () => { newSim(); render(); } }, 'Restart'))), box));
+  },
+};
+function newSim() { const t = performance.now(), old = sim; sim = new Core.Sim(cfg, { now: t, vp4Answers: old?.vp4Answers ?? true }); sim.t0 = t; }
+
+function status() {
+  const p = cfg ? Core.validate(cfg) : [], e = p.filter(x => x.level === 'error').length, w = p.length - e, was = $('say')?.textContent || '', cls = $('say')?.className || 'say';
+  $('status').replaceChildren(...(cfg ? [h('span', {}, fileName), h('span', { class: 'soft' }, snap === saved ? 'No changes' : stored ? 'Not saved to a file yet, kept in this browser' : 'Not saved: this browser cannot keep it'),
+    h('button', { disabled: !undo.length, onclick: () => { snap = undo.pop(); cfg = JSON.parse(snap); sim = null; lastTouch = 0; keep(); render(); say('Undone'); } }, 'Undo'), h('button', { onclick: download }, 'Save as JSON file'),
+    p.length ? h('button', { onclick: () => go({ page: 'backup' }) }, h('span', { class: e ? 'err' : 'warn' }, [e && `${e} error${e > 1 ? 's' : ''}`, w && `${w} to check`].filter(Boolean).join(', '))) : ''] : []), h('span', { id: 'say', class: cls, role: 'status' }, was));
+}
+function go(to) { Object.assign(at, to); say(''); render(); $('main').focus({ preventScroll: true }); scrollTo(0, 0); }
+function render() {
+  clearInterval(timer); live = []; if (!cfg) at.page = 'backup';
+  const main = $('main'), sel = 'button,input,select', idx = main.contains(document.activeElement) ? [...main.querySelectorAll(sel)].indexOf(document.activeElement) : -1;
+  $('nav').replaceChildren(...(cfg ? Object.entries(PAGES).map(([k, t]) => h('button', { 'aria-current': at.page === k ? 'page' : false, onclick: () => go({ page: k }) }, t)) : []));
+  $('saveP4').hidden = !cfg; status(); main.replaceChildren(views[at.page]());
+  if (idx >= 0) [...main.querySelectorAll(sel)][idx]?.focus({ preventScroll: true });
+}
+
+$('saveP4').onclick = writeP4;
+$('file').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drop'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
+addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drop'); openFile(e.dataTransfer.files[0]); });
+try { const d = JSON.parse(store.get(KEY)); if (d?.cfg) { cfg = Core.normalize(d.cfg).config; fileName = String(d.fileName || ''); snap = JSON.stringify(cfg); saved = d.saved ? snap : ''; at.page = 'songs'; } } catch { /* nothing usable stored */ }
+render();
+</script>
+</body>
+</html>
