@@ -304,7 +304,7 @@ const Core = (() => {
   class Sim {
     constructor(config, { now = 0, setlist = 0, vp4Answers = true } = {}) {
       Object.assign(this, { c: config, now, setlist, vp4Answers, log: [], sent: [], state: new Map(), hand: new Map(), queue: [], down: {}, taps: [],
-        tuner: false, pending: null, late: null, lateAt: -Infinity, vp4Slot: null, vp4At: null, preset: -1, view: 'setlist', notice: '', noAnswer: false, waiting: true, pedalOn: new Set() });
+        tuner: false, pending: null, late: null, lateAt: -Infinity, vp4Slot: null, vp4At: null, songKnown: false, needPc: false, preset: -1, view: 'setlist', notice: '', noAnswer: false, waiting: true, pedalOn: new Set() });
       this.bootUntil = now + config.midi.bootDelay * 1000;
       this.slot = this.order()[0] ?? null; this.tempo = this.song()?.tempo || 0;
     }
@@ -332,16 +332,17 @@ const Core = (() => {
     toVp4(kind, val, why) { const v = this.c.midi; this.emit(kind === 'pc' ? ['pc', v.vp4Channel, val] : ['cc', v.vp4Channel, v.sceneCC, val], why); }
     echo(key) { this.sent = this.sent.filter(e => this.now - e.t < 500); const i = this.sent.findLastIndex(e => e.key === key); return i < 0 ? '' : i === this.sent.length - 1 ? 'latest' : 'late'; }
     closeTuner() { if (!this.tuner) return; this.tuner = false; this.emit(['cc', this.c.midi.vp4Channel, this.c.midi.tunerCC, 0], 'tuner off'); }
-    loadPreset(n) { this.closeTuner(); this.waiting = false; this.notice = this.pending ? 'Loading...' : ''; this.preset = n; this.hand.clear(); this.pedalOn.clear(); const p = this.song().presets[n]; this.sendList(p.messages, `preset ${n + 1}${p.name ? ` "${p.name}"` : ''}`); }
+    loadPreset(n) { this.closeTuner(); this.waiting = this.empty = false; this.notice = this.pending ? 'Loading...' : ''; this.preset = n; this.hand.clear(); this.pedalOn.clear(); const p = this.song().presets[n]; this.sendList(p.messages, `preset ${n + 1}${p.name ? ` "${p.name}"` : ''}`); }
     loadSong(slot) {
       this.pending = this.late = null; this.lateAt = -Infinity; const s = this.song(slot);
       if (!s) { this.notice = `No song in slot ${slot + 1}`; this.info(this.notice); return; }
-      this.closeTuner(); const old = this.song();
+      this.setSongKnown(); this.closeTuner(); const old = this.song();
       if (old && !this.waiting && slot !== this.slot) this.sendList(old.onLeave, `leave "${old.name}"`);
       this.slot = slot; this.tempo = s.tempo; this.taps = []; if (this.down[6]) this.down[6].before = null;
       this.info(`Song "${s.name}", ${s.clock ? `clock ${s.tempo} bpm` : 'no clock'}`);
       this.sendList(s.onLoad, `load "${s.name}"`); this.loadPreset(0);
     }
+    setSongKnown() { this.songKnown = true; this.needPc = false; }        // until then the song shown is a guess
     requestSong(slot) { if (slot === null || slot === undefined || this.blocked()) return; this.late = null; this.toVp4('pc', slot, 'ask the VP4 for the song');
       if (this.vp4Slot === slot) { this.info('The VP4 is already on this song and will not answer: loaded at once'); this.loadSong(slot); this.toVp4('scene', 0, 'scene to the VP4'); return; }
       this.pending = { slot, until: this.now + 500 }; this.notice = 'Loading...'; }
@@ -351,7 +352,7 @@ const Core = (() => {
       if (m[1] !== v.rxChannel && m[1] !== v.sceneRxChannel) return this.info(`Ignored: not on channel ${[...new Set([v.rxChannel, v.sceneRxChannel])].join(' or ')}`);
       this.noAnswer = false; this.bootUntil = this.now;
       if (m[0] === 'pc' && m[1] !== v.rxChannel) return this.info(`Ignored: only a PC on channel ${v.rxChannel} loads a song`);
-      if (m[0] === 'pc') { const e = this.echo('pc' + m[2]); this.vp4Slot = m[2]; if (!this.queue.length) this.vp4At = m[2];
+      if (m[0] === 'pc') { const e = this.echo('pc' + m[2]); this.vp4Slot = m[2]; this.setSongKnown(); this.empty = !this.song(m[2]); if (!this.queue.length) this.vp4At = m[2];
         if (this.late === m[2]) { this.late = null; this.lateAt = this.now; return this.info('Ignored: late answer, the song is already loaded'); }
         if (this.pending?.slot === m[2] || !e) return this.loadSong(m[2]);       // the answer to our own request always counts
         if (e === 'late') return this.info('Ignored: late echo');
@@ -359,6 +360,8 @@ const Core = (() => {
       const n = m[3] - v.sceneRxFirst;
       if (m[1] !== v.sceneRxChannel || m[2] !== v.sceneRxCC || n < 0 || n > 3) return this.info('Ignored: not a scene message');
       if (!this.song()) return this.info('Ignored: no song is loaded');
+      if (!this.songKnown) { this.needPc = true; return this.info('Ignored: it is not known which song the VP4 is on. Change the preset on the VP4 once'); }
+      if (this.empty) return this.info('Ignored: the VP4 is on a slot without a song');
       const auto = n === 0 && this.now - this.lateAt < 500; this.lateAt = -Infinity;
       if (auto && this.preset !== 0) return this.info('Ignored: scene 1 that follows the late answer');
       if (this.preset === n) return this.info(`Preset ${n + 1} is already active`);
@@ -600,7 +603,7 @@ const views = {
             h('div', { class: 'r' }, h('div', { style: 'font-size:2.4cqw' }, song?.clock ? h('span', { class: 'dot' }) : null, ' Tap ', h('span', { class: 'bpm' }, String(Math.round(s.tempo)))), h('div', { class: 'hint' }, `Hold: ${songName(s.neighbour(1))}`))),
           light ? h('div', { class: 'mid' }, h('div', { class: 'cur', style: `font-size:${Math.min(5.5, size)}cqw` }, name), h('div', { class: 'tiles' }, Core.liveDevices(cfg).map(d => { const t = s.tile(d), bg = t.on ? d.color : '9da2a7'; return h('button', { style: `background:#${bg};color:#${Core.textOn(bg)}`, onclick: tap(() => s.tapTile(d)) }, h('span', {}, Core.shortName(d)), h('b', {}, t.text), h('span', { style: 'font-size:1.6cqw' }, t.hint)); })))
             : h('div', { class: 'mid' }, h('button', { class: 'p', onclick: tap(() => s.requestSong(s.neighbour(-1))) }, songName(s.neighbour(-1))), h('div', { class: 'cur', style: `font-size:${size}cqw` }, name), h('button', { class: 'nx', onclick: tap(() => s.requestSong(s.neighbour(1))) }, songName(s.neighbour(1))), h('div', { class: 'nn' }, songName(s.neighbour(2)))),
-          h('div', { class: 'foot' }, h('span', {}, s.byHand() ? `By hand: ${s.byHand()}` : ''), h('span', {}, s.booting ? 'VP4 is starting' : s.waiting ? 'Waiting for VP4' : s.notice), h('span', {}, light ? '' : `${pos < 0 ? '-' : pos + 1} / ${o.length}`)),
+          h('div', { class: 'foot' }, h('span', {}, s.byHand() ? `By hand: ${s.byHand()}` : ''), h('span', {}, s.booting ? 'VP4 is starting' : s.needPc && !s.pending ? 'Change the preset on the VP4 once' : s.waiting ? 'Waiting for VP4' : s.notice), h('span', {}, light ? '' : `${pos < 0 ? '-' : pos + 1} / ${o.length}`)),
           h('div', { class: 'ps' }, (song?.presets || []).slice(0, 4).map((p, i) => { const on = s.preset === i && !s.waiting; return h('button', { style: `border-color:#${p.color};${on ? `background:#${Core.deep(p.color)}` : ''}`, 'aria-pressed': on, onclick: tap(() => s.playPreset(i)) }, h('small', {}, i + 1), h('b', { style: p.name.length > 9 ? `font-size:${34 / p.name.length}cqw` : '' }, p.name)); })),
           s.noAnswer ? h('div', { class: 'badge' }, 'VP4 not answering') : null, s.tuner ? h('div', { class: 'tuner' }, 'Tuner', h('small', {}, 'Press 5 to close')) : null));
         beatOn = null; }
@@ -613,7 +616,7 @@ const views = {
     const songs = [...cfg.songs].sort((a, b) => a.slot - b.slot), pc = h('select', {}, songs.map(s => h('option', { value: s.slot }, `PC ${s.slot}  ${s.name}`)), h('option', { value: Core.freeSlot(new Set(songs.map(s => s.slot))) }, 'A slot without a song'));
     return h('div', { class: 'sim' }, h('div', { class: 'stack' }, h('div', { class: 'wide' }, lcd), h('div', { class: 'fs' }, sw(5, 'Tuner, hold: previous'), sw(6, 'Tap, hold: next'), [1, 2, 3, 4].map(n => sw(n, `Preset ${n}`))),
       cfg.pedals.length ? [h('h2', {}, 'Pedal buttons'), h('div', { class: 'row' }, cfg.pedals.map(pedal))] : null,
-      h('p', { class: 'soft' }, 'This simulates sections 4 and 5 of the spec. No MIDI leaves this page; "Send now" on the Songs page does send. The menu (5 and 6 together) is not simulated. The VP4 answers here as measured on the real one.')),
+      h('p', { class: 'soft' }, 'This simulates sections 4 and 5 of the spec. No MIDI leaves this page; "Send now" on the Songs page does send. The menu (5 and 6 together) is not simulated. The VP4 behaves here like the real one, as confirmed by the phase 0 test (spec 4.7).')),
       h('div', { class: 'stack' }, h('h2', {}, 'From the VP4'), h('div', { class: 'row' }, field('Song', pc), h('button', { onclick: run(() => S().receive(['pc', cfg.midi.rxChannel, +pc.value])) }, 'Send PC')),
         h('div', { class: 'row' }, [0, 1, 2, 3].map(n => h('button', { onclick: run(() => S().receive(S().sceneMsg(n))) }, `Scene ${n + 1}`))),
         h('label', { class: 'c' }, h('input', { type: 'checkbox', checked: sim.vp4Answers, onchange: e => { S().vp4Answers = e.target.checked; } }), 'The VP4 answers'),
