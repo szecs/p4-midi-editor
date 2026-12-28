@@ -5,7 +5,7 @@
 An editor and simulator for the settings of the P4 MIDI controller, a home-built foot controller with six switches and a
 touchscreen, based on the ESP32-P4. A Fractal VP4 picks the song, and the controller sends the right MIDI messages to all other pedals.
 
-With the editor you can prepare songs and test them before the hardware is finished.
+You can prepare songs and test them here without the hardware. The controller itself serves this same editor over its own Wi-Fi.
 
 ![Simulated controller screen with six footswitches and a log of all MIDI messages](images/test.png)
 
@@ -15,7 +15,7 @@ With the editor you can prepare songs and test them before the hardware is finis
 - **Edit** songs, presets, messages, setlists, devices and pedal buttons, with undo.
 - **Check** your settings: mistakes such as a missing device or a doubly used channel are listed, and a click takes you there.
 - **Test** without hardware: press the switches, let the VP4 change songs and scenes, and see every MIDI message with its bytes.
-- **Save** everything as one JSON file.
+- **Save** everything as one JSON file, or directly to the controller.
 
 ## Quick start
 
@@ -34,6 +34,8 @@ The list on the right shows the order in which they are sent.
 ## Devices
 
 Give each MIDI channel a name and a colour, and name its presets and controls. Those names then appear in the song page and in the MIDI log.
+The order of the list is the order of the pedals on the controller's screen. Clear **Show on Live** for a device that needs no tile there.
+Names can have accented Hungarian letters.
 
 ![Device page with channels, colours and preset names](images/devices.png)
 
@@ -44,15 +46,25 @@ No MIDI leaves the page. The Pedals view shows the state of every pedal. Light a
 
 ![Pedals view of the simulator in dark mode](images/test-dark.png)
 
+## With the controller
+
+1. Switch on the controller's Wi-Fi and connect your computer to its network.
+2. Open `http://192.168.4.1`. The controller shows this same editor with its current settings.
+3. Edit, then click **Save to P4**. The controller checks the settings, stores them and uses them at once.
+4. **Send now** on the song page sends the messages of the open preset to the pedals, also before you save.
+
+To move work between this page and the controller, use **Save as JSON file** and **Open a JSON file**.
+
 ## Offline use and privacy
 
 - The editor is one HTML file without dependencies. Download [index.html](index.html) and open it in a browser to work offline.
-- Your files are not uploaded. Changes are kept in your browser until you open another file, so save a JSON file as a backup.
+- Your files are not uploaded to the internet. Changes are kept in your browser until you open another file, so save a JSON file as a backup.
 
 ## Status
 
-- The controller is still being built. Its firmware cannot read these files yet.
-- **Read from P4** and **Save to P4** need firmware with Wi-Fi support, which does not exist yet.
+- The controller is still being built. Reading, saving and sending work with its current firmware.
+- **Read from P4** and **Save to P4** on this online page depend on your browser: it must allow a website to reach your local network,
+  and this has not been tested. The page on the controller always works.
 - How the simulated VP4 answers is an assumption that still has to be checked against a real one.
 
 Product names belong to their owners. This project is not affiliated with them.

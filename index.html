@@ -104,17 +104,19 @@ const Core = (() => {
   const clone = v => JSON.parse(JSON.stringify(v));
   const COLORS = ['4caf50', '1976d2', 'ffc107', 'd32f2f'];
   const DEFAULT_COLOR = '8a9099';
+  const NOT_IN_FONT = /[^\x20-\x7eáéíóöőúüűÁÉÍÓÖŐÚÜŰ]/gu;
   const TYPES = { '': 'No on/off', pcZeroOff: 'PC 0 = off', ccOnOff: 'CC on/off', selector: 'Steps through named presets' };
   const PEDAL_TYPES = { toggle: 'On / off', momentary: 'While pressed', send: 'Send once' };
 
   const defaultDevices = () => [
+    // Order of the tiles on Live = signal chain, as in tools/bridge6_convert.py. It has no effect on the order of sending.
+    { name: 'Brothers 82', short: 'Bros 82', ch: 6, color: '1565c0', type: 'pcZeroOff' },
+    { name: 'Brothers AM', short: 'Bros AM', ch: 3, color: '582c83', pcNames: {}, ccNames: {}, type: 'pcZeroOff' },
     { name: 'VP4', ch: 1, color: '4a4e56' },
     { name: 'Clean', ch: 2, color: 'ffffff', type: 'pcZeroOff' },
-    { name: 'Brothers AM', short: 'Bros AM', ch: 3, color: '582c83', pcNames: {}, ccNames: {}, type: 'pcZeroOff' },
-    { name: 'uLoop', ch: 4, color: '8a9099' },
-    { name: 'Brothers 82', short: 'Bros 82', ch: 6, color: '1565c0', type: 'pcZeroOff' },
     { name: 'H9', ch: 8, color: '000000', type: 'ccOnOff', cc: 3 },
     { name: 'Imperial', ch: 14, color: 'ebe0ce', type: 'selector', pcNames: { 0: 'Rhythm', 1: 'Tremolo', 2: 'Reverb' } },
+    { name: 'uLoop', ch: 4, color: '8a9099', live: false },
   ];
   const newPreset = i => ({ name: '', color: COLORS[i], messages: [] });
   const newSong = slot => ({ slot, name: 'New song', tempo: 120, clock: true, onLoad: [], onLeave: [], presets: [0, 1, 2, 3].map(newPreset) });
@@ -144,7 +146,7 @@ const Core = (() => {
     const list = (o, k, where) => { if (o[k] === undefined) o[k] = []; else if (!Array.isArray(o[k])) { notes.push(`${where}: "${k}" was not a list and was emptied`); o[k] = []; } };
     const msgs = (o, k, where) => { list(o, k, where); const n = o[k].length; o[k] = o[k].filter(goodMsg); if (o[k].length < n) notes.push(`${where}: removed ${n - o[k].length} unreadable message(s) from "${k}"`); };
     const objs = (o, k, where) => { list(o, k, where); const n = o[k].length; o[k] = o[k].filter(isObj); if (o[k].length < n) notes.push(`${where}: removed ${n - o[k].length} unreadable entries from "${k}"`); };
-    const str = (o, k, where) => { if (o[k] === undefined || o[k] === null) o[k] = ''; else if (typeof o[k] !== 'string') { notes.push(`${where}: "${k}" was not text`); o[k] = String(o[k]); } };
+    const str = (o, k, where) => { if (o[k] === undefined || o[k] === null) o[k] = ''; else if (typeof o[k] !== 'string') { notes.push(`${where}: "${k}" was not text`); o[k] = String(o[k]); } o[k] = o[k].normalize('NFC'); };
     const color = (o, def, where) => { if (o.color === undefined) o.color = def; else if (!isHex(o.color)) { notes.push(`${where}: unreadable colour replaced`); o.color = def; } };
     const base = emptyConfig();
     if (!isObj(c.midi)) c.midi = {};
@@ -152,9 +154,9 @@ const Core = (() => {
     for (const [k, d] of Object.entries(base.midi)) if (!isInt(c.midi[k], ...midiRange(k))) { notes.push(`MIDI settings: "${k}" set to ${d}`); c.midi[k] = d; }
     objs(c, 'devices', 'File'); objs(c, 'songs', 'File'); objs(c, 'setlists', 'File'); objs(c, 'pedals', 'File');
     c.devices.forEach((d, i) => { const w = `Device ${i + 1}`; str(d, 'name', w); color(d, DEFAULT_COLOR, w); if (!isInt(d.ch, 1, 16)) { notes.push(`${w}: channel set to 1`); d.ch = 1; }
-      if (d.short !== undefined) str(d, 'short', w);
+      if (d.short !== undefined) str(d, 'short', w); if (d.live !== undefined && typeof d.live !== 'boolean') { notes.push(`${w}: "live" was not true or false, now shown`); delete d.live; }
       for (const k of ['pcNames', 'ccNames']) if (d[k] !== undefined && !isObj(d[k])) { notes.push(`${w}: unreadable "${k}" removed`); delete d[k]; }
-        else if (d[k]) for (const n of Object.keys(d[k])) if (!/^\d+$/.test(n) || +n > 127 || typeof d[k][n] !== 'string') { notes.push(`${w}: name for "${n}" removed`); delete d[k][n]; } });
+        else if (d[k]) for (const n of Object.keys(d[k])) if (!/^\d+$/.test(n) || +n > 127 || typeof d[k][n] !== 'string') { notes.push(`${w}: name for "${n}" removed`); delete d[k][n]; } else d[k][n] = d[k][n].normalize('NFC'); });
     const used = new Set();
     c.songs.forEach((s, i) => { const w = `Song ${i + 1}`; str(s, 'name', w); msgs(s, 'onLoad', w); msgs(s, 'onLeave', w); objs(s, 'presets', w);
       if (typeof s.tempo !== 'number' || !Number.isFinite(s.tempo)) { if (s.tempo !== undefined) notes.push(`${w}: unreadable tempo`); s.tempo = 0; }
@@ -181,7 +183,9 @@ const Core = (() => {
   }
 
   // ---- Bridge 6 import, spec section 8 -----------------------------------
-  const ascii = t => String(t ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\x20-\x7e]/g, '?').trim();
+  // Keeps what the Live fonts have, takes other accents off, "?" for the rest
+  const clean = t => String(t ?? '').normalize('NFC').replace(NOT_IN_FONT, c => c.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(NOT_IN_FONT, '?')).trim();
+  const cut24 = t => [...t].slice(0, 24).join('');
   function importBridge(banks) {
     const c = emptyConfig(), notes = [], cut = [];
     let smart = 0, kept = 0;
@@ -196,18 +200,18 @@ const Core = (() => {
     const hex = (n, d) => isInt(n, 0, 0xffffff) ? n.toString(16).padStart(6, '0') : d;
     for (let i = 0; i < banks.length; i++) {
       const b = banks[i]; if (!b) continue;
-      const name = ascii(b.bankName);
+      const name = clean(b.bankName);
       if (!name || name === 'Bank') continue;
       kept++;
       const fs = Array.isArray(b.footswitches) ? b.footswitches : [], where = `Slot ${i} "${name}"`;
       if (i === 99) { notes.push(`${where}: PC test bank, left out`); continue; }
       if (i >= 97) {
         fs.forEach(f => {
-          const label = ascii(f.name), w = `${where}, "${label}"`;
+          const label = clean(f.name), w = `${where}, "${label}"`;
           const on = conv(f.toggleOnMessages, w), off = conv(f.toggleOffMessages, w), press = conv(f.pressMessages, w), rel = conv(f.releaseMessages, w);
           if (f.primaryMode === 'sequential' || f.primaryMode === 'scrolling') { notes.push(`${w}: ${f.primaryMode} switches are not supported, left out`); return; }
           if (!(on.length + off.length + press.length + rel.length)) return;
-          const p = { name: `${name} ${label}`.trim().slice(0, 24) };
+          const p = { name: cut24(`${name} ${label}`.trim()) };
           if (on.length + off.length) Object.assign(p, { type: 'toggle', on: [...on, ...press], off: [...off, ...press] });
           else Object.assign(p, { type: rel.length ? 'momentary' : 'send', on: press, off: rel });
           if (p.type === 'toggle' && !p.off.length) notes.push(`${w}: has no message for off`);
@@ -216,13 +220,13 @@ const Core = (() => {
         continue;
       }
       const tempo = b.midiClocks?.[0]?.tempo ?? b.tempo ?? 0;
-      const s = { slot: i, name: name.slice(0, 24), tempo, clock: tempo > 0, onLoad: conv(b.bankMessages, where), onLeave: [],
-        presets: [0, 1, 2, 3].map(n => { const f = fs[n] || {}, w = `${where} preset ${n + 1}`, on = conv(f.toggleOnMessages, w), pn = ascii(f.name);
+      const s = { slot: i, name: cut24(name), tempo, clock: tempo > 0, onLoad: conv(b.bankMessages, where), onLeave: [],
+        presets: [0, 1, 2, 3].map(n => { const f = fs[n] || {}, w = `${where} preset ${n + 1}`, on = conv(f.toggleOnMessages, w), pn = clean(f.name);
           if (pn.length === 8) cut.push(`${name} ${n + 1}: ${pn}`);
           return { name: pn, color: hex(f.primaryColor, COLORS[n]), messages: on.length ? on : conv(f.pressMessages, w) }; }) };
       if (!s.clock) notes.push(`${where}: imported as a song without clock`);
       const t = fs[4] || {}, has = (cc, ...ls) => ls.some(l => raw(l).some(m => m.statusByte === 0xb0 && m.dataByte1 === cc));
-      if (!has(100, t.toggleOnMessages, t.pressMessages) || !has(35, t.holdMessages, t.secondaryToggleOnMessages)) notes.push(`${where}: switch 5 "${ascii(t.name)}" was not the usual mute + tuner; switch 5 is always the tuner now`);
+      if (!has(100, t.toggleOnMessages, t.pressMessages) || !has(35, t.holdMessages, t.secondaryToggleOnMessages)) notes.push(`${where}: switch 5 "${clean(t.name)}" was not the usual mute + tuner; switch 5 is always the tuner now`);
       c.songs.push(s); c.setlists[0].slots.push(i);
     }
     if (!kept) throw new Error('This Bridge 6 export has no named banks');
@@ -242,14 +246,14 @@ const Core = (() => {
   function validate(c) {
     const out = [], add = (level, where, text, go) => out.push({ level, where, text, go });
     const E = 'error', W = 'warning';
-    const name = (v, max, where, go, need = true) => { if (need && !v.trim()) add(E, where, 'has no name', go); if (v.length > max) add(E, where, `name is longer than ${max} characters`, go);
-      if (/[^\x20-\x7e]/.test(v)) add(W, where, `"${v}" has characters that the P4 screen may not show`, go); };
+    const name = (v, max, where, go, need = true) => { if (need && !v.trim()) add(E, where, 'has no name', go); if ([...v].length > max) add(E, where, `name is longer than ${max} characters`, go);
+      if (v.search(NOT_IN_FONT) >= 0) add(W, where, `"${v}" has characters that the P4 screen shows as "?"`, go); };
     const m = c.midi;
     if (m.rxChannel === m.vp4Channel) add(E, 'MIDI settings', 'the P4 and the VP4 must use different channels', { page: 'devices' });
     if (m.sceneCC === m.tunerCC) add(E, 'MIDI settings', 'scene CC and tuner CC must differ', { page: 'devices' });
     const chs = new Map();
     c.devices.forEach((d, i) => { const go = { page: 'devices', device: i }, w = d.name || `Device ${i + 1}`; name(d.name, 24, w, go); if (d.short) name(d.short, 10, `${w}, short name`, go, false);
-      if (!d.short && d.name.length > 10) add(W, w, 'needs a short name, its name is longer than 10 characters', go);
+      if (!d.short && [...d.name].length > 10) add(W, w, 'needs a short name, its name is longer than 10 characters', go);
       if (chs.has(d.ch)) add(E, w, `uses channel ${d.ch}, like ${chs.get(d.ch)}`, go); chs.set(d.ch, w);
       if (d.ch === m.rxChannel) add(W, w, `uses channel ${d.ch}, where the P4 listens to the VP4`, go);
       if (d.type && !TYPES[d.type]) add(E, w, `unknown type "${d.type}"`, go);
@@ -276,7 +280,8 @@ const Core = (() => {
 
   // ---- names and colours --------------------------------------------------
   const device = (c, ch) => c.devices.find(d => d.ch === ch);
-  const shortName = d => d.short || d.name;
+  const shortName = d => d.short || [...d.name].slice(0, 10).join('');
+  const liveDevices = c => c.devices.filter(d => d.live !== false);       // the tiles of the Pedals view, in this order
   function describe(c, m) {
     const d = device(c, m[1]), who = d ? shortName(d) : `ch ${m[1]}`;
     if (m[0] === 'pc') return `${who}: ${d?.pcNames?.[m[2]] || `PC ${m[2]}`}`;
@@ -394,7 +399,7 @@ const Core = (() => {
       if (p.type === 'send') return this.sendList(p.on, why); const on = !this.pedalOn.has(i); on ? this.pedalOn.add(i) : this.pedalOn.delete(i); this.sendList(on ? p.on : p.off, `${why} ${on ? 'on' : 'off'}`); }
   }
 
-  return { open, midiRange, normalize, validate, example, emptyConfig, newSong, freeSlot, describe, bytes, device, shortName, deep, textOn, contrast, clone, Sim, TYPES, PEDAL_TYPES, DEFAULT_COLOR, isInt };
+  return { open, midiRange, normalize, validate, example, emptyConfig, newSong, freeSlot, describe, bytes, device, shortName, liveDevices, deep, textOn, contrast, clone, Sim, TYPES, PEDAL_TYPES, DEFAULT_COLOR, isInt };
 })();
 </script>
 
@@ -440,22 +445,27 @@ function download() {
   saved = snap; keep(); status(); say(`Saved ${name}`);
 }
 
-// ---- device: GET and PUT /api/config, see editor/README.md ----
-const address = () => store.get(KEY + '-address') || 'http://192.168.4.1';
-async function p4(method) {
-  const base = address().replace(/\/+$/, ''), opt = { method, cache: 'no-store', signal: AbortSignal.timeout(8000) };
+// ---- device: GET and PUT /api/config, POST /api/send, see editor/README.md ----
+const P4 = 'http://192.168.4.1', onP4 = location.origin === P4;             // onP4: this page came from the controller itself
+const address = () => onP4 ? P4 : store.get(KEY + '-address') || P4;
+async function p4(method, path = '/api/config', body) {
+  const base = address().replace(/\/+$/, ''), opt = { method, cache: 'no-store', signal: AbortSignal.timeout(15000) };
   if (location.protocol === 'https:') opt.targetAddressSpace = 'local';      // lets Chrome ask for access to the local network
-  if (method === 'PUT') { opt.body = JSON.stringify(cfg); opt.headers = { 'Content-Type': 'application/json' }; }
-  let r; try { r = await fetch(base + '/api/config', opt); } catch { throw new Error(`No answer from the P4 at ${base}`); }
-  if (!r.ok) throw new Error(`The P4 answered with error ${r.status}${method === 'PUT' ? '. Nothing was confirmed as saved' : ''}`);
+  if (body) { opt.body = JSON.stringify(body); opt.headers = { 'Content-Type': 'application/json' }; }
+  let r; try { r = await fetch(base + path, opt); } catch { throw new Error(`No answer from the P4 at ${base}`); }
+  if (!r.ok) throw new Error(`The P4 answered: ${(await r.text().catch(() => '')) || `error ${r.status}`}`);
   return r.text();
 }
-async function readP4() { say('Reading from the P4...'); try { load(await p4('GET'), 'P4'); } catch (e) { say(e.message, true); } }
+async function readP4() { say('Reading from the P4...'); try { load(await p4('GET'), 'P4'); if (!notes.length) go({ page: 'songs' }); say('Read from the P4'); } catch (e) { say(e.message, true); } }
+async function sendNow(list) {
+  if (!list.length) return say('There are no messages to send', true);
+  try { await p4('POST', '/api/send', list); say(`Sent ${list.length} message${list.length === 1 ? '' : 's'} to the pedals`); } catch (e) { say(e.message, true); }
+}
 async function writeP4() {
   if (!cfg) return go({ page: 'backup' });
   if (Core.validate(cfg).some(p => p.level === 'error')) { go({ page: 'backup' }); return say('Fix the errors first, then save to the P4', true); }
   say('Saving to the P4...'); const sending = snap;
-  try { await p4('PUT'); saved = sending; keep(); status(); say('Saved to the P4'); } catch (e) { say(e.message, true); }
+  try { await p4('PUT', '/api/config', cfg); saved = sending; keep(); status(); say('Saved to the P4'); } catch (e) { say(e.message, true); }
 }
 
 // ---- small form parts ----
@@ -484,7 +494,7 @@ function messages(list) {
       h('td', { class: 'act' }, mover(list, i, n), icon('✕', `Delete ${n}`, change(() => list.splice(i, 1)))));
   });
   const add = change(() => { const l = list.at(-1); list.push(l ? [...l] : ['pc', (cfg.devices.find(d => d.ch !== cfg.midi.vp4Channel) || { ch: 2 }).ch, 0]); });
-  return [list.length ? h('div', { class: 'wide' }, table(['Device', 'Message', 'Number', 'Value', 'Name', ''], rows)) : h('p', { class: 'soft' }, 'Nothing is sent.'), h('button', { onclick: add }, 'Add a message')];
+  return [list.length ? h('div', { class: 'wide' }, table(['Device', 'Message', 'Number', 'Value', 'Name', ''], rows)) : h('p', { class: 'soft' }, 'Nothing is sent.'), h('div', { class: 'row' }, h('button', { onclick: add }, 'Add a message'), list.length ? h('button', { onclick: () => sendNow(list), title: 'The P4 sends these messages to the pedals at once, also if they are not saved yet' }, 'Send now') : null)];
 }
 
 // ---- pages ----
@@ -528,9 +538,10 @@ const views = {
         h('button', { onclick: change(() => { const x = d[key] ||= {}; x[Core.freeSlot(new Set(Object.keys(x).map(Number)))] = ''; }) }, add)]; };
     const setting = (k, label) => h('label', { class: 'f', style: 'width:150px' }, label, num(() => m[k], v => { m[k] = v; }, ...Core.midiRange(k)));
     return h('div', { class: 'cols' }, h('div', { class: 'stack' }, h('h1', {}, 'Devices'),
-      h('div', { class: 'wide' }, table(['Channel', 'Name', 'Short name on screen', 'Colour', ''], cfg.devices.map((x, i) => h('tr', { class: i === at.device ? 'sel' : '', onfocusin: () => { if (at.device !== i) { at.device = i; const c = document.activeElement?.closest('td')?.cellIndex ?? 1; render(); $('main').querySelectorAll('tbody tr')[i]?.cells[c]?.querySelector('input,button')?.focus(); } } },
-        h('td', { class: 'num' }, num(() => x.ch, v => { x.ch = v; }, 1, 16, { 'aria-label': 'Channel' })), h('td', {}, text(x, 'name', 24, { 'aria-label': 'Name' })), h('td', {}, text(x, 'short', 10, { 'aria-label': 'Short name', optional: true, placeholder: x.name.slice(0, 10) })), h('td', {}, color(x, `Colour of ${x.name}`)), h('td', { class: 'act' }, mover(cfg.devices, i, x.name), icon('✕', `Delete ${x.name}`, change(() => cfg.devices.splice(i, 1)))))))),
-      h('p', { class: 'soft' }, 'The order here is the order of the tiles in the Pedals view.'),
+      h('div', { class: 'wide' }, table(['Channel', 'Name', 'Short name on screen', 'Colour', 'Show on Live', 'Order'], cfg.devices.map((x, i) => h('tr', { class: i === at.device ? 'sel' : '', onfocusin: () => { if (at.device !== i) { at.device = i; const c = document.activeElement?.closest('td')?.cellIndex ?? 1; render(); $('main').querySelectorAll('tbody tr')[i]?.cells[c]?.querySelector('input,button')?.focus(); } } },
+        h('td', { class: 'num' }, num(() => x.ch, v => { x.ch = v; }, 1, 16, { 'aria-label': 'Channel' })), h('td', {}, text(x, 'name', 24, { 'aria-label': 'Name' })), h('td', {}, text(x, 'short', 10, { 'aria-label': 'Short name', optional: true, placeholder: x.name.slice(0, 10) })), h('td', {}, color(x, `Colour of ${x.name}`)),
+          h('td', {}, h('input', { type: 'checkbox', checked: x.live !== false, 'aria-label': `Show ${x.name} on Live`, onchange: e => { if (e.target.checked) delete x.live; else x.live = false; touch(true); status(); } })), h('td', { class: 'act' }, mover(cfg.devices, i, x.name), icon('✕', `Delete ${x.name}`, change(() => cfg.devices.splice(i, 1)))))))),
+      h('p', { class: 'soft' }, 'The order here is the order of the tiles in the Pedals view. Change it with the arrows. A device that is not shown on Live still gets its messages.'),
       h('button', { onclick: change(() => { const used = new Set(cfg.devices.map(x => x.ch)); let ch = 1; while (used.has(ch) && ch < 16) ch++; cfg.devices.push({ name: 'New device', ch, color: Core.DEFAULT_COLOR }); at.device = cfg.devices.length - 1; }) }, 'Add a device'),
       h('h2', { style: 'margin-top:16px' }, 'MIDI settings'), h('div', { class: 'row' }, setting('rxChannel', 'P4 listens on channel'), setting('vp4Channel', 'VP4 channel'), setting('sceneCC', 'Scene CC'), setting('tunerCC', 'Tuner CC'), setting('bootDelay', 'Boot delay (seconds)')),
       h('p', { class: 'soft' }, 'Boot delay: after power-up the P4 sends nothing for this long, so the VP4 can start. The first message from the VP4 ends it early. 0 = off.')),
@@ -549,8 +560,8 @@ const views = {
     return h('div', { class: 'cols' }, h('div', { class: 'stack' }, h('h1', {}, cfg ? 'Files and P4' : 'Open your settings'),
       h('p', {}, 'Open a P4 backup or a Bridge 6 profile export. You can also drop the file anywhere on this page. Files stay on this computer.'),
       h('div', { class: 'row' }, h('button', { class: cfg ? '' : 'main', onclick: () => $('file').click() }, 'Open a JSON file'), cfg ? h('button', { onclick: download }, 'Save as JSON file') : null, h('button', { onclick: () => load(JSON.stringify(Core.example()), 'example') }, 'Open the example'), h('button', { onclick: () => load(JSON.stringify(Core.emptyConfig()), 'new file') }, 'Start empty')),
-      h('h2', { style: 'margin-top:16px' }, 'P4 over Wi-Fi'), h('p', {}, 'Switch on the Wi-Fi editor on the P4 and connect this computer to its network. This needs the web editor firmware (phase 6), which does not exist yet.'),
-      h('div', { class: 'row' }, field('Address', addr), h('button', { onclick: readP4 }, 'Read from P4'), cfg ? h('button', { onclick: writeP4 }, 'Save to P4') : null),
+      h('h2', { style: 'margin-top:16px' }, 'P4 over Wi-Fi'), h('p', {}, onP4 ? 'This page comes from the P4. "Save to P4" at the top stores your changes there; they are used at once and nothing is sent to the pedals.' : 'Switch on Wi-Fi on the P4 (key w on its serial console), connect this computer to its network and open http://192.168.4.1. The P4 then shows this same editor.'),
+      h('div', { class: 'row' }, onP4 ? null : field('Address', addr), h('button', { onclick: readP4 }, 'Read from P4'), cfg ? h('button', { onclick: writeP4 }, 'Save to P4') : null),
       cfg && notes.length ? [h('h2', { style: 'margin-top:16px' }, 'Notes from opening the file'), h('ul', { class: 'plain' }, notes.map(n => h('li', {}, n)))] : null),
       cfg ? h('div', { class: 'stack' }, h('h2', {}, fileName || 'Current file'), h('p', {}, `${kind ? kind + ': ' : ''}${[[cfg.songs, 'song'], [cfg.setlists, 'setlist'], [cfg.devices, 'device'], [cfg.pedals, 'pedal button']].map(([l, t]) => `${l.length} ${t}${l.length === 1 ? '' : 's'}`).join(', ')}`),
         h('h2', { style: 'margin-top:16px' }, probs.length ? 'To check' : 'No problems found'), probs.length ? h('div', { class: 'list wide' }, probs.map(p => h('button', { onclick: () => go(p.go) }, h('span', { class: p.level === 'error' ? 'err' : 'warn' }, p.level === 'error' ? 'Error ' : 'Check '), `${p.where}: ${p.text}`))) : null) : null);
@@ -573,7 +584,7 @@ const views = {
           h('div', { class: 'hd' }, h('div', {}, h('div', { class: 'a' }, 'Tuner'), h('div', { class: 'hint' }, `Hold: ${songName(s.neighbour(-1))}`)),
             h('div', { class: 'tog' }, ['setlist', 'pedals'].map(v => h('button', { 'aria-pressed': s.view === v, onclick: tap(() => { s.view = v; }) }, v === 'setlist' ? 'Setlist' : 'Pedals'))),
             h('div', { class: 'r' }, h('div', { style: 'font-size:2.4cqw' }, song?.clock ? h('span', { class: 'dot' }) : null, ' Tap ', h('span', { class: 'bpm' }, String(Math.round(s.tempo)))), h('div', { class: 'hint' }, `Hold: ${songName(s.neighbour(1))}`))),
-          light ? h('div', { class: 'mid' }, h('div', { class: 'cur', style: `font-size:${Math.min(5.5, size)}cqw` }, name), h('div', { class: 'tiles' }, cfg.devices.map(d => { const t = s.tile(d), bg = t.on ? d.color : '9da2a7'; return h('button', { style: `background:#${bg};color:#${Core.textOn(bg)}`, onclick: tap(() => s.tapTile(d)) }, h('span', {}, Core.shortName(d)), h('b', {}, t.text), h('span', { style: 'font-size:1.6cqw' }, t.hint)); })))
+          light ? h('div', { class: 'mid' }, h('div', { class: 'cur', style: `font-size:${Math.min(5.5, size)}cqw` }, name), h('div', { class: 'tiles' }, Core.liveDevices(cfg).map(d => { const t = s.tile(d), bg = t.on ? d.color : '9da2a7'; return h('button', { style: `background:#${bg};color:#${Core.textOn(bg)}`, onclick: tap(() => s.tapTile(d)) }, h('span', {}, Core.shortName(d)), h('b', {}, t.text), h('span', { style: 'font-size:1.6cqw' }, t.hint)); })))
             : h('div', { class: 'mid' }, h('button', { class: 'p', onclick: tap(() => s.requestSong(s.neighbour(-1))) }, songName(s.neighbour(-1))), h('div', { class: 'cur', style: `font-size:${size}cqw` }, name), h('button', { class: 'nx', onclick: tap(() => s.requestSong(s.neighbour(1))) }, songName(s.neighbour(1))), h('div', { class: 'nn' }, songName(s.neighbour(2)))),
           h('div', { class: 'foot' }, h('span', {}, s.byHand() ? `By hand: ${s.byHand()}` : ''), h('span', {}, s.booting ? 'VP4 is starting' : s.waiting ? 'Waiting for VP4' : s.notice), h('span', {}, light ? '' : `${pos < 0 ? '-' : pos + 1} / ${o.length}`)),
           h('div', { class: 'ps' }, (song?.presets || []).slice(0, 4).map((p, i) => { const on = s.preset === i && !s.waiting; return h('button', { style: `border-color:#${p.color};${on ? `background:#${Core.deep(p.color)}` : ''}`, 'aria-pressed': on, onclick: tap(() => s.playPreset(i)) }, h('small', {}, i + 1), h('b', { style: p.name.length > 9 ? `font-size:${34 / p.name.length}cqw` : '' }, p.name)); })),
@@ -589,7 +600,7 @@ const views = {
     const vp4 = m => run(() => S().receive(m));
     return h('div', { class: 'sim' }, h('div', { class: 'stack' }, h('div', { class: 'wide' }, lcd), h('div', { class: 'fs' }, sw(5, 'Tuner, hold: previous'), sw(6, 'Tap, hold: next'), [1, 2, 3, 4].map(n => sw(n, `Preset ${n}`))),
       cfg.pedals.length ? [h('h2', {}, 'Pedal buttons'), h('div', { class: 'row' }, cfg.pedals.map(pedal))] : null,
-      h('p', { class: 'soft' }, 'This simulates sections 4 and 5 of the spec. No MIDI leaves this page. The menu (5 and 6 together) is not simulated, and how the real VP4 answers is still an assumption until the phase 0 test.')),
+      h('p', { class: 'soft' }, 'This simulates sections 4 and 5 of the spec. No MIDI leaves this page; "Send now" on the Songs page does send. The menu (5 and 6 together) is not simulated, and how the real VP4 answers is still an assumption until the phase 0 test.')),
       h('div', { class: 'stack' }, h('h2', {}, 'From the VP4'), h('div', { class: 'row' }, field('Song', pc), h('button', { onclick: run(() => S().receive(['pc', cfg.midi.rxChannel, +pc.value])) }, 'Send PC')),
         h('div', { class: 'row' }, [0, 1, 2, 3].map(n => h('button', { onclick: vp4(['cc', cfg.midi.rxChannel, cfg.midi.sceneCC, n]) }, `Scene ${n + 1}`))),
         h('label', { class: 'c' }, h('input', { type: 'checkbox', checked: sim.vp4Answers, onchange: e => { S().vp4Answers = e.target.checked; } }), 'The VP4 answers'),
@@ -601,7 +612,7 @@ function newSim() { const t = performance.now(), old = sim; sim = new Core.Sim(c
 
 function status() {
   const p = cfg ? Core.validate(cfg) : [], e = p.filter(x => x.level === 'error').length, w = p.length - e, was = $('say')?.textContent || '', cls = $('say')?.className || 'say';
-  $('status').replaceChildren(...(cfg ? [h('span', {}, fileName), h('span', { class: 'soft' }, snap === saved ? 'No changes' : stored ? 'Not saved to a file yet, kept in this browser' : 'Not saved: this browser cannot keep it'),
+  $('status').replaceChildren(...(cfg ? [h('span', {}, fileName), h('span', { class: 'soft' }, snap === saved ? 'No changes' : stored ? `Not saved to ${onP4 ? 'the P4' : 'a file'} yet, kept in this browser` : 'Not saved: this browser cannot keep it'),
     h('button', { disabled: !undo.length, onclick: () => { snap = undo.pop(); cfg = JSON.parse(snap); sim = null; lastTouch = 0; keep(); render(); say('Undone'); } }, 'Undo'), h('button', { onclick: download }, 'Save as JSON file'),
     p.length ? h('button', { onclick: () => go({ page: 'backup' }) }, h('span', { class: e ? 'err' : 'warn' }, [e && `${e} error${e > 1 ? 's' : ''}`, w && `${w} to check`].filter(Boolean).join(', '))) : ''] : []), h('span', { id: 'say', class: cls, role: 'status' }, was));
 }
@@ -624,6 +635,7 @@ addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classLi
 addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drop'); openFile(e.dataTransfer.files[0]); });
 try { const d = JSON.parse(store.get(KEY)); if (d?.cfg) { cfg = Core.normalize(d.cfg).config; fileName = String(d.fileName || ''); snap = JSON.stringify(cfg); saved = d.saved ? snap : ''; at.page = 'songs'; } } catch { /* nothing usable stored */ }
 render();
+if (onP4) { if (!cfg || snap === saved) readP4(); else say('Your changes from last time are not saved to the P4 yet. "Read from P4" under "Files and P4" drops them'); }
 </script>
 </body>
 </html>
