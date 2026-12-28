@@ -65,6 +65,6 @@ To move work between this page and the controller, use **Save as JSON file** and
 - The controller is still being built. Reading, saving and sending work with its current firmware.
 - **Read from P4** and **Save to P4** on this online page depend on your browser: it must allow a website to reach your local network,
   and this has not been tested. The page on the controller always works.
-- How the simulated VP4 answers is an assumption that still has to be checked against a real one.
+- The simulated VP4 answers as measured on a real one. Set what your VP4 scenes send under Devices > MIDI settings > "Scenes from the VP4": channel, CC number and the value of scene 1.
 
 Product names belong to their owners. This project is not affiliated with them.
