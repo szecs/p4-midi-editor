@@ -305,35 +305,38 @@ const Core = (() => {
       const s = this.state.get(m[1]) || { pc: null, cc: {} }; this.state.set(m[1], s);
       if (m[0] === 'pc') { s.pc = m[2]; s.cc = { ...s.cc, 102: undefined, 103: undefined }; } else s.cc[m[2]] = m[3];
       const v = this.c.midi;
+      if (m[1] === v.vp4Channel && (m[0] === 'pc' || m[2] === v.sceneCC)) this.sent.push({ key: m[0] + m.at(-1), t: this.now });
       if (m[1] !== v.vp4Channel || !this.vp4Answers) return;
       if (m[0] === 'pc') this.queue.push({ at: this.now + 30, m: ['pc', v.rxChannel, m[2]] }, { at: this.now + 32, m: ['cc', v.rxChannel, v.sceneCC, 0] });
       else if (m[2] === v.sceneCC) this.queue.push({ at: this.now + 20, m: ['cc', v.rxChannel, v.sceneCC, m[3]] });
     }
-    sendList(list, why) { for (const m of list) { this.emit(m, why); const d = device(this.c, m[1]); if (m[0] === 'pc' && d?.type === 'ccOnOff' && isInt(d.cc, 0, 127)) this.emit(['cc', d.ch, d.cc, 127], `${why}, switches it on`); } }
-    toVp4(kind, val, why) { const v = this.c.midi; this.sent.push({ kind, val, t: this.now }); this.emit(kind === 'pc' ? ['pc', v.vp4Channel, val] : ['cc', v.vp4Channel, v.sceneCC, val], why); }
-    echo(kind, val) { this.sent = this.sent.filter(e => this.now - e.t < 500); const l = this.sent.filter(e => e.kind === kind); if (!l.length) return ''; if (l.at(-1).val === val) return 'latest'; return l.some(e => e.val === val) ? 'late' : ''; }
+    sendList(list, why) { for (const m of list) { if (this.fromVp4 && m[1] === this.c.midi.vp4Channel) { this.info('Not sent: MIDI from the VP4 never goes back to it'); continue; } this.emit(m, why); const d = device(this.c, m[1]); if (m[0] === 'pc' && d?.type === 'ccOnOff' && isInt(d.cc, 0, 127)) this.emit(['cc', d.ch, d.cc, 127], `${why}, switches it on`); } }
+    toVp4(kind, val, why) { const v = this.c.midi; this.emit(kind === 'pc' ? ['pc', v.vp4Channel, val] : ['cc', v.vp4Channel, v.sceneCC, val], why); }
+    echo(m) { this.sent = this.sent.filter(e => this.now - e.t < 500); const i = this.sent.findLastIndex(e => e.key === m[0] + m.at(-1)); return i < 0 ? '' : i === this.sent.length - 1 ? 'latest' : 'late'; }
     closeTuner() { if (!this.tuner) return; this.tuner = false; this.emit(['cc', this.c.midi.vp4Channel, this.c.midi.tunerCC, 0], 'tuner off'); }
-    loadPreset(n) { this.closeTuner(); this.waiting = false; this.notice = ''; this.preset = n; this.hand.clear(); this.pedalOn.clear(); const p = this.song().presets[n]; this.sendList(p.messages, `preset ${n + 1}${p.name ? ` "${p.name}"` : ''}`); }
+    loadPreset(n) { this.closeTuner(); this.waiting = false; this.notice = this.pending ? 'Loading...' : ''; this.preset = n; this.hand.clear(); this.pedalOn.clear(); const p = this.song().presets[n]; this.sendList(p.messages, `preset ${n + 1}${p.name ? ` "${p.name}"` : ''}`); }
     loadSong(slot) {
       this.pending = null; const s = this.song(slot);
       if (!s) { this.notice = `No song in slot ${slot + 1}`; this.info(this.notice); return; }
       this.closeTuner(); const old = this.song();
       if (old && !this.waiting && slot !== this.slot) this.sendList(old.onLeave, `leave "${old.name}"`);
-      this.slot = slot; this.tempo = s.tempo; this.taps = [];
+      this.slot = slot; this.tempo = s.tempo; this.taps = []; if (this.down[6]) this.down[6].before = null;
       this.info(`Song "${s.name}", ${s.clock ? `clock ${s.tempo} bpm` : 'no clock'}`);
       this.sendList(s.onLoad, `load "${s.name}"`); this.loadPreset(0);
     }
     requestSong(slot) { if (slot === null || slot === undefined) return; this.toVp4('pc', slot, 'ask the VP4 for the song'); this.pending = { slot, until: this.now + 500 }; this.notice = 'Loading...'; }
-    receive(m) {                                                  // MIDI IN
+    receive(m) { this.fromVp4 = true; try { this.handle(m); } finally { this.fromVp4 = false; } }   // MIDI IN
+    handle(m) {
       this.log.push({ t: this.now, dir: 'in', m, text: 'from the VP4' }); this.noAnswer = false; const v = this.c.midi;
       if (m[1] !== v.rxChannel) return this.info(`Ignored: not on channel ${v.rxChannel}`);
-      if (m[0] === 'pc') { const e = this.echo('pc', m[2]);
+      if (m[0] === 'pc') { const e = this.echo(m);
+        if (this.pending?.slot === m[2] || !e) return this.loadSong(m[2]);       // the answer to our own request always counts
         if (e === 'late') return this.info('Ignored: late echo');
-        if (e === 'latest' && !this.pending) return this.info('Ignored: echo'); return this.loadSong(m[2]); }
+        return !this.waiting && this.slot === m[2] ? this.info('Ignored: echo') : this.loadSong(m[2]); }
       if (m[2] !== v.sceneCC || m[3] > 3) return this.info('Ignored: not a scene message');
-      if (this.echo('scene', m[3]) === 'late') return this.info('Ignored: late echo');
       if (!this.song()) return this.info('Ignored: no song is loaded');
       if (this.preset === m[3]) return this.info(`Preset ${m[3] + 1} is already active`);
+      if (this.echo(m) === 'late') return this.info('Ignored: late echo');
       this.loadPreset(m[3]);
     }
     press(n) {                                                    // footswitch 1-6 down
@@ -348,7 +351,7 @@ const Core = (() => {
     tick(now) {
       this.now = Math.max(this.now, now);
       for (const [n, d] of Object.entries(this.down)) { if (d.fired) continue; const held = this.now - d.t;
-        if (n >= 5 && held >= 500) { d.fired = true; if (+n === 6) [this.tempo, this.taps] = d.before; this.requestSong(this.neighbour(+n === 5 ? -1 : 1)); }
+        if (n >= 5 && held >= 500) { d.fired = true; if (+n === 6 && d.before) [this.tempo, this.taps] = d.before; this.requestSong(this.neighbour(+n === 5 ? -1 : 1)); }
         if (n <= 4 && d.active && held >= 1000) { d.fired = true; this.view = this.view === 'setlist' ? 'pedals' : 'setlist'; } }
       while (this.queue.length && this.queue[0].at <= this.now) this.receive(this.queue.shift().m);
       if (this.pending && this.now >= this.pending.until) { const s = this.pending.slot; this.info('VP4 did not answer within 500 ms: song loaded here'); this.loadSong(s); this.notice = 'VP4 did not answer'; this.noAnswer = true; }
