@@ -295,7 +295,7 @@ const Core = (() => {
   class Sim {
     constructor(config, { now = 0, setlist = 0, vp4Answers = true } = {}) {
       Object.assign(this, { c: config, now, setlist, vp4Answers, log: [], sent: [], state: new Map(), hand: new Map(), queue: [], down: {}, taps: [],
-        tuner: false, pending: null, preset: -1, view: 'setlist', notice: '', noAnswer: false, waiting: true, pedalOn: new Set() });
+        tuner: false, pending: null, late: null, lateAt: -Infinity, preset: -1, view: 'setlist', notice: '', noAnswer: false, waiting: true, pedalOn: new Set() });
       this.bootUntil = now + config.midi.bootDelay * 1000;
       this.slot = this.order()[0] ?? null; this.tempo = this.song()?.tempo || 0;
     }
@@ -321,7 +321,7 @@ const Core = (() => {
     closeTuner() { if (!this.tuner) return; this.tuner = false; this.emit(['cc', this.c.midi.vp4Channel, this.c.midi.tunerCC, 0], 'tuner off'); }
     loadPreset(n) { this.closeTuner(); this.waiting = false; this.notice = this.pending ? 'Loading...' : ''; this.preset = n; this.hand.clear(); this.pedalOn.clear(); const p = this.song().presets[n]; this.sendList(p.messages, `preset ${n + 1}${p.name ? ` "${p.name}"` : ''}`); }
     loadSong(slot) {
-      this.pending = null; const s = this.song(slot);
+      this.pending = this.late = null; this.lateAt = -Infinity; const s = this.song(slot);
       if (!s) { this.notice = `No song in slot ${slot + 1}`; this.info(this.notice); return; }
       this.closeTuner(); const old = this.song();
       if (old && !this.waiting && slot !== this.slot) this.sendList(old.onLeave, `leave "${old.name}"`);
@@ -329,18 +329,21 @@ const Core = (() => {
       this.info(`Song "${s.name}", ${s.clock ? `clock ${s.tempo} bpm` : 'no clock'}`);
       this.sendList(s.onLoad, `load "${s.name}"`); this.loadPreset(0);
     }
-    requestSong(slot) { if (slot === null || slot === undefined || this.blocked()) return; this.toVp4('pc', slot, 'ask the VP4 for the song'); this.pending = { slot, until: this.now + 500 }; this.notice = 'Loading...'; }
+    requestSong(slot) { if (slot === null || slot === undefined || this.blocked()) return; this.late = null; this.toVp4('pc', slot, 'ask the VP4 for the song'); this.pending = { slot, until: this.now + 500 }; this.notice = 'Loading...'; }
     receive(m) { this.fromVp4 = true; try { this.handle(m); } finally { this.fromVp4 = false; } }   // MIDI IN
     handle(m) {
       this.log.push({ t: this.now, dir: 'in', m, text: 'from the VP4' }); this.noAnswer = false; const v = this.c.midi;
       if (m[1] !== v.rxChannel) return this.info(`Ignored: not on channel ${v.rxChannel}`);
       this.bootUntil = this.now;
       if (m[0] === 'pc') { const e = this.echo(m);
+        if (this.late === m[2]) { this.late = null; this.lateAt = this.now; return this.info('Ignored: late answer, the song is already loaded'); }
         if (this.pending?.slot === m[2] || !e) return this.loadSong(m[2]);       // the answer to our own request always counts
         if (e === 'late') return this.info('Ignored: late echo');
         return !this.waiting && this.slot === m[2] ? this.info('Ignored: echo') : this.loadSong(m[2]); }
       if (m[2] !== v.sceneCC || m[3] > 3) return this.info('Ignored: not a scene message');
       if (!this.song()) return this.info('Ignored: no song is loaded');
+      const auto = m[3] === 0 && this.now - this.lateAt < 500; this.lateAt = -Infinity;
+      if (auto && this.preset !== 0) return this.info('Ignored: scene 1 that follows the late answer');
       if (this.preset === m[3]) return this.info(`Preset ${m[3] + 1} is already active`);
       if (this.echo(m) === 'late') return this.info('Ignored: late echo');
       this.loadPreset(m[3]);
@@ -361,7 +364,7 @@ const Core = (() => {
         if (n >= 5 && held >= 500) { d.fired = true; if (+n === 6 && d.before) [this.tempo, this.taps] = d.before; this.requestSong(this.neighbour(+n === 5 ? -1 : 1)); }
         if (n <= 4 && d.active && held >= 1000) { d.fired = true; this.view = this.view === 'setlist' ? 'pedals' : 'setlist'; } }
       while (this.queue.length && this.queue[0].at <= this.now) this.receive(this.queue.shift().m);
-      if (this.pending && this.now >= this.pending.until) { const s = this.pending.slot; this.info('VP4 did not answer within 500 ms: song loaded here'); this.loadSong(s); this.notice = 'VP4 did not answer'; this.noAnswer = true; }
+      if (this.pending && this.now >= this.pending.until) { const s = this.pending.slot; this.info('VP4 did not answer within 500 ms: song loaded here'); this.loadSong(s); this.late = s; this.notice = 'VP4 did not answer'; this.noAnswer = true; }
     }
     // Pedals view
     tile(d) {
