@@ -118,7 +118,8 @@ const Core = (() => {
   ];
   const newPreset = i => ({ name: '', color: COLORS[i], messages: [] });
   const newSong = slot => ({ slot, name: 'New song', tempo: 120, clock: true, onLoad: [], onLeave: [], presets: [0, 1, 2, 3].map(newPreset) });
-  const emptyConfig = () => ({ version: 1, midi: { rxChannel: 16, sceneCC: 34, vp4Channel: 1, tunerCC: 35 },
+  const midiRange = k => /Channel/.test(k) ? [1, 16] : k === 'bootDelay' ? [0, 60] : [0, 127];
+  const emptyConfig = () => ({ version: 1, midi: { rxChannel: 16, sceneCC: 34, vp4Channel: 1, tunerCC: 35, bootDelay: 0 },
     devices: defaultDevices(), songs: [], setlists: [{ name: 'All songs', slots: [] }], pedals: [] });
 
   function example() {
@@ -147,7 +148,8 @@ const Core = (() => {
     const color = (o, def, where) => { if (o.color === undefined) o.color = def; else if (!isHex(o.color)) { notes.push(`${where}: unreadable colour replaced`); o.color = def; } };
     const base = emptyConfig();
     if (!isObj(c.midi)) c.midi = {};
-    for (const [k, d] of Object.entries(base.midi)) if (!isInt(c.midi[k], /Channel/.test(k) ? 1 : 0, /Channel/.test(k) ? 16 : 127)) { notes.push(`MIDI settings: "${k}" set to ${d}`); c.midi[k] = d; }
+    c.midi.bootDelay ??= 0;                               // newer than the first version 1 files
+    for (const [k, d] of Object.entries(base.midi)) if (!isInt(c.midi[k], ...midiRange(k))) { notes.push(`MIDI settings: "${k}" set to ${d}`); c.midi[k] = d; }
     objs(c, 'devices', 'File'); objs(c, 'songs', 'File'); objs(c, 'setlists', 'File'); objs(c, 'pedals', 'File');
     c.devices.forEach((d, i) => { const w = `Device ${i + 1}`; str(d, 'name', w); color(d, DEFAULT_COLOR, w); if (!isInt(d.ch, 1, 16)) { notes.push(`${w}: channel set to 1`); d.ch = 1; }
       if (d.short !== undefined) str(d, 'short', w);
@@ -294,11 +296,14 @@ const Core = (() => {
     constructor(config, { now = 0, setlist = 0, vp4Answers = true } = {}) {
       Object.assign(this, { c: config, now, setlist, vp4Answers, log: [], sent: [], state: new Map(), hand: new Map(), queue: [], down: {}, taps: [],
         tuner: false, pending: null, preset: -1, view: 'setlist', notice: '', noAnswer: false, waiting: true, pedalOn: new Set() });
+      this.bootUntil = now + config.midi.bootDelay * 1000;
       this.slot = this.order()[0] ?? null; this.tempo = this.song()?.tempo || 0;
     }
     song(slot = this.slot) { return this.c.songs.find(s => s.slot === slot); }
     order() { const l = (this.c.setlists[this.setlist]?.slots || []).filter((n, i, a) => this.song(n) && a.indexOf(n) === i); return l.length ? l : this.c.songs.map(s => s.slot).sort((a, b) => a - b); }
     neighbour(step) { const o = this.order(); if (!o.length) return null; const i = o.indexOf(this.slot); return i < 0 ? o[step > 0 ? 0 : o.length - 1] : o[(((i + step) % o.length) + o.length) % o.length]; }
+    get booting() { return this.now < this.bootUntil; }
+    blocked() { if (this.booting) this.info('Ignored: boot delay, the VP4 is starting'); return this.booting; }
     info(text) { this.log.push({ t: this.now, dir: 'info', text }); }
     emit(m, why) {
       this.log.push({ t: this.now, dir: 'out', m, text: why });
@@ -324,11 +329,12 @@ const Core = (() => {
       this.info(`Song "${s.name}", ${s.clock ? `clock ${s.tempo} bpm` : 'no clock'}`);
       this.sendList(s.onLoad, `load "${s.name}"`); this.loadPreset(0);
     }
-    requestSong(slot) { if (slot === null || slot === undefined) return; this.toVp4('pc', slot, 'ask the VP4 for the song'); this.pending = { slot, until: this.now + 500 }; this.notice = 'Loading...'; }
+    requestSong(slot) { if (slot === null || slot === undefined || this.blocked()) return; this.toVp4('pc', slot, 'ask the VP4 for the song'); this.pending = { slot, until: this.now + 500 }; this.notice = 'Loading...'; }
     receive(m) { this.fromVp4 = true; try { this.handle(m); } finally { this.fromVp4 = false; } }   // MIDI IN
     handle(m) {
       this.log.push({ t: this.now, dir: 'in', m, text: 'from the VP4' }); this.noAnswer = false; const v = this.c.midi;
       if (m[1] !== v.rxChannel) return this.info(`Ignored: not on channel ${v.rxChannel}`);
+      this.bootUntil = this.now;
       if (m[0] === 'pc') { const e = this.echo(m);
         if (this.pending?.slot === m[2] || !e) return this.loadSong(m[2]);       // the answer to our own request always counts
         if (e === 'late') return this.info('Ignored: late echo');
@@ -341,9 +347,10 @@ const Core = (() => {
     }
     press(n) {                                                    // footswitch 1-6 down
       if (this.down[n]) return; this.down[n] = { t: this.now, fired: false, active: this.preset === n - 1, before: [this.tempo, [...this.taps]] };
+      if (this.blocked()) { this.down[n].fired = true; return; }
       if (n <= 4) return this.playPreset(n - 1); if (n === 6) this.tap();
     }
-    playPreset(i) { if (!this.song()) return this.info('No song is loaded'); this.loadPreset(i); this.toVp4('scene', i, 'scene to the VP4'); }
+    playPreset(i) { if (this.blocked()) return; if (!this.song()) return this.info('No song is loaded'); this.loadPreset(i); this.toVp4('scene', i, 'scene to the VP4'); }
     release(n) { this.tick(this.now); const d = this.down[n]; if (!d) return; delete this.down[n]; if (n === 5 && !d.fired) this.toggleTuner(); }
     toggleTuner() { this.tuner = !this.tuner; this.emit(['cc', this.c.midi.vp4Channel, this.c.midi.tunerCC, this.tuner ? 127 : 0], `tuner ${this.tuner ? 'on' : 'off'}`); }
     tap() { if (this.taps.length && this.now - this.taps.at(-1) > 2000) this.taps = []; this.taps = [...this.taps, this.now].slice(-5);
@@ -367,6 +374,7 @@ const Core = (() => {
       return { on: !!s, text: label, hint: '' };
     }
     tapTile(d) {
+      if (this.blocked()) return;
       const t = this.tile(d), why = `${shortName(d)} by hand`;
       if (d.type === 'pcZeroOff') {
         if (t.on) this.emit(['pc', d.ch, 0], why);
@@ -379,11 +387,11 @@ const Core = (() => {
       this.hand.set(d.ch, `${shortName(d)} ${this.tile(d).text}`);
     }
     byHand() { return [...this.hand.values()].filter(v => v !== 'none').join(', '); }
-    pedal(i, down) { const p = this.c.pedals[i], why = `button "${p.name}"`; if (p.type === 'momentary') return this.sendList(down ? p.on : p.off, why); if (!down) return;
+    pedal(i, down) { if (this.blocked()) return; const p = this.c.pedals[i], why = `button "${p.name}"`; if (p.type === 'momentary') return this.sendList(down ? p.on : p.off, why); if (!down) return;
       if (p.type === 'send') return this.sendList(p.on, why); const on = !this.pedalOn.has(i); on ? this.pedalOn.add(i) : this.pedalOn.delete(i); this.sendList(on ? p.on : p.off, `${why} ${on ? 'on' : 'off'}`); }
   }
 
-  return { open, normalize, validate, example, emptyConfig, newSong, freeSlot, describe, bytes, device, shortName, deep, textOn, contrast, clone, Sim, TYPES, PEDAL_TYPES, DEFAULT_COLOR, isInt };
+  return { open, midiRange, normalize, validate, example, emptyConfig, newSong, freeSlot, describe, bytes, device, shortName, deep, textOn, contrast, clone, Sim, TYPES, PEDAL_TYPES, DEFAULT_COLOR, isInt };
 })();
 </script>
 
@@ -515,13 +523,14 @@ const views = {
     const names = (key, title, col, add) => { const o = d[key] || {}, nums = Object.keys(o).map(Number).sort((a, b) => a - b);
       return [h('h2', {}, title), nums.length ? h('div', { class: 'wide' }, table([col, 'Name', ''], nums.map(n => h('tr', {}, h('td', { class: 'num' }, num(() => n, v => { if (v !== n && v in o) return false; if (v !== n) { o[v] = o[n]; delete o[n]; n = v; } }, 0, 127, { unique: true, 'aria-label': `${col} number` })), h('td', {}, h('input', { value: o[n], maxlength: 24, 'aria-label': `Name of ${col} ${n}`, oninput: e => { o[n] = e.target.value; touch(); } })), h('td', { class: 'act' }, icon('✕', `Delete the name of ${col} ${n}`, change(() => { delete o[n]; }))))))) : null,
         h('button', { onclick: change(() => { const x = d[key] ||= {}; x[Core.freeSlot(new Set(Object.keys(x).map(Number)))] = ''; }) }, add)]; };
-    const setting = (k, label) => h('label', { class: 'f', style: 'width:150px' }, label, num(() => m[k], v => { m[k] = v; }, /Channel/.test(k) ? 1 : 0, /Channel/.test(k) ? 16 : 127));
+    const setting = (k, label) => h('label', { class: 'f', style: 'width:150px' }, label, num(() => m[k], v => { m[k] = v; }, ...Core.midiRange(k)));
     return h('div', { class: 'cols' }, h('div', { class: 'stack' }, h('h1', {}, 'Devices'),
       h('div', { class: 'wide' }, table(['Channel', 'Name', 'Short name on screen', 'Colour', ''], cfg.devices.map((x, i) => h('tr', { class: i === at.device ? 'sel' : '', onfocusin: () => { if (at.device !== i) { at.device = i; const c = document.activeElement?.closest('td')?.cellIndex ?? 1; render(); $('main').querySelectorAll('tbody tr')[i]?.cells[c]?.querySelector('input,button')?.focus(); } } },
         h('td', { class: 'num' }, num(() => x.ch, v => { x.ch = v; }, 1, 16, { 'aria-label': 'Channel' })), h('td', {}, text(x, 'name', 24, { 'aria-label': 'Name' })), h('td', {}, text(x, 'short', 10, { 'aria-label': 'Short name', optional: true, placeholder: x.name.slice(0, 10) })), h('td', {}, color(x, `Colour of ${x.name}`)), h('td', { class: 'act' }, mover(cfg.devices, i, x.name), icon('✕', `Delete ${x.name}`, change(() => cfg.devices.splice(i, 1)))))))),
       h('p', { class: 'soft' }, 'The order here is the order of the tiles in the Pedals view.'),
       h('button', { onclick: change(() => { const used = new Set(cfg.devices.map(x => x.ch)); let ch = 1; while (used.has(ch) && ch < 16) ch++; cfg.devices.push({ name: 'New device', ch, color: Core.DEFAULT_COLOR }); at.device = cfg.devices.length - 1; }) }, 'Add a device'),
-      h('h2', { style: 'margin-top:16px' }, 'MIDI settings'), h('div', { class: 'row' }, setting('rxChannel', 'P4 listens on channel'), setting('vp4Channel', 'VP4 channel'), setting('sceneCC', 'Scene CC'), setting('tunerCC', 'Tuner CC'))),
+      h('h2', { style: 'margin-top:16px' }, 'MIDI settings'), h('div', { class: 'row' }, setting('rxChannel', 'P4 listens on channel'), setting('vp4Channel', 'VP4 channel'), setting('sceneCC', 'Scene CC'), setting('tunerCC', 'Tuner CC'), setting('bootDelay', 'Boot delay (seconds)')),
+      h('p', { class: 'soft' }, 'Boot delay: after power-up the P4 sends nothing for this long, so the VP4 can start. The first message from the VP4 ends it early. 0 = off.')),
       d ? h('div', { class: 'stack' }, bound(e => { e.textContent = d.name || '(no name)'; }, h('h1')), field('Tap on its tile', pick(d.type || '', Core.TYPES, v => { if (v) d.type = v; else delete d.type; if (v === 'ccOnOff') d.cc ??= 0; else delete d.cc; })), d.type === 'ccOnOff' ? field('CC for on/off (0 / 127)', num(() => d.cc, v => { d.cc = v; }, 0, 127)) : null,
         names('pcNames', 'Preset names', 'PC', 'Add a preset name'), names('ccNames', 'Control names', 'CC', 'Add a control name')) : null);
   },
@@ -554,7 +563,7 @@ const views = {
     const songName = n => S().song(n)?.name ?? '';
     function draw() {
       const s = S(), song = s.song(), o = s.order(), pos = o.indexOf(s.slot), light = s.view === 'pedals';
-      const key = JSON.stringify([s.slot, s.preset, s.view, s.tempo, s.tuner, s.notice, s.noAnswer, s.waiting, s.byHand(), [...s.hand.keys()], s.log.length, s.setlist]);
+      const key = JSON.stringify([s.slot, s.preset, s.view, s.tempo, s.tuner, s.notice, s.noAnswer, s.waiting, s.booting, s.byHand(), [...s.hand.keys()], s.log.length, s.setlist]);
       if (key !== drawn) { drawn = key;
         const name = song?.name || 'No songs', size = Math.min(11.5, 150 / Math.max(1, name.length)), tap = fn => run(fn);
         lcd.replaceChildren(h('div', { class: `in${light ? ' light' : ''}${s.waiting ? ' waiting' : ''}` },
@@ -563,7 +572,7 @@ const views = {
             h('div', { class: 'r' }, h('div', { style: 'font-size:2.4cqw' }, song?.clock ? h('span', { class: 'dot' }) : null, ' Tap ', h('span', { class: 'bpm' }, String(Math.round(s.tempo)))), h('div', { class: 'hint' }, `Hold: ${songName(s.neighbour(1))}`))),
           light ? h('div', { class: 'mid' }, h('div', { class: 'cur', style: `font-size:${Math.min(5.5, size)}cqw` }, name), h('div', { class: 'tiles' }, cfg.devices.map(d => { const t = s.tile(d), bg = t.on ? d.color : '9da2a7'; return h('button', { style: `background:#${bg};color:#${Core.textOn(bg)}`, onclick: tap(() => s.tapTile(d)) }, h('span', {}, Core.shortName(d)), h('b', {}, t.text), h('span', { style: 'font-size:1.6cqw' }, t.hint)); })))
             : h('div', { class: 'mid' }, h('button', { class: 'p', onclick: tap(() => s.requestSong(s.neighbour(-1))) }, songName(s.neighbour(-1))), h('div', { class: 'cur', style: `font-size:${size}cqw` }, name), h('button', { class: 'nx', onclick: tap(() => s.requestSong(s.neighbour(1))) }, songName(s.neighbour(1))), h('div', { class: 'nn' }, songName(s.neighbour(2)))),
-          h('div', { class: 'foot' }, h('span', {}, s.byHand() ? `By hand: ${s.byHand()}` : ''), h('span', {}, s.waiting ? 'Waiting for VP4' : s.notice), h('span', {}, light ? '' : `${pos < 0 ? '-' : pos + 1} / ${o.length}`)),
+          h('div', { class: 'foot' }, h('span', {}, s.byHand() ? `By hand: ${s.byHand()}` : ''), h('span', {}, s.booting ? 'VP4 is starting' : s.waiting ? 'Waiting for VP4' : s.notice), h('span', {}, light ? '' : `${pos < 0 ? '-' : pos + 1} / ${o.length}`)),
           h('div', { class: 'ps' }, (song?.presets || []).slice(0, 4).map((p, i) => { const on = s.preset === i && !s.waiting; return h('button', { style: `border-color:#${p.color};${on ? `background:#${Core.deep(p.color)}` : ''}`, 'aria-pressed': on, onclick: tap(() => s.playPreset(i)) }, h('small', {}, i + 1), h('b', { style: p.name.length > 9 ? `font-size:${34 / p.name.length}cqw` : '' }, p.name)); })),
           s.noAnswer ? h('div', { class: 'badge' }, 'VP4 not answering') : null, s.tuner ? h('div', { class: 'tuner' }, 'Tuner', h('small', {}, 'Press 5 to close')) : null));
         beatOn = null; }
