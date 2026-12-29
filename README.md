@@ -71,6 +71,8 @@ To move work between this page and the controller, use **Save as JSON file** and
 - The controller is still being built. Reading, saving and sending work with its current firmware.
 - **Read from P4** and **Save to P4** on this online page depend on your browser: it must allow a website to reach your local network,
   and this has not been tested. The page on the controller always works.
+- **Main controller** (Devices > MIDI settings): with VP4, the controller waits for the VP4's answer when you choose a song. With P4, songs load at once and the
+  last song loads after power-up. This needs the firmware of 29 December 2026 or later; older firmware ignores it.
 - The simulated VP4 answers as measured on a real one. Set what your VP4 scenes send under Devices > MIDI settings > "Scenes from the VP4": channel, CC number and the value of scene 1.
 
 Product names belong to their owners. This project is not affiliated with them.
