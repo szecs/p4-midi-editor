@@ -48,6 +48,12 @@ label.c { display:flex; gap:8px; align-items:center; min-height:38px }
 .split { display:grid; grid-template-columns:230px minmax(0,1fr); gap:32px } .cols { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(260px,1fr); gap:32px }
 .list { display:grid; gap:2px; align-content:start } .list button { text-align:left; border-color:transparent; background:none; width:100%; overflow-wrap:anywhere }
 .list button:hover { background:var(--panel) } .list button[aria-pressed=true] { background:var(--sel); color:var(--seltext); font-weight:600 }
+.split:has(> .songs) { grid-template-columns:255px minmax(0,1fr); gap:26px } .pos { display:flex; align-items:stretch; border-radius:8px } .pos .grip { flex:none; width:30px; display:grid; place-items:center; color:var(--soft); font-size:1.4rem; cursor:grab; touch-action:none; user-select:none }
+.pos button { flex:1; min-width:0; padding:6px 10px; display:flex; gap:4px; user-select:none } .pos button span:nth-child(2) { flex:1 } .pos small { opacity:.75; white-space:nowrap; align-self:center }
+.pos.empty button { color:var(--soft); font-style:italic } .pos.drag { opacity:.45 } .pos.over { box-shadow:0 -4px 0 var(--focus) } .pos.over.after { box-shadow:0 4px 0 var(--focus) }
+.box { border:1px solid var(--line); border-radius:10px; padding:14px; width:100% }
+textarea { font:inherit; color:inherit; width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--field); resize:vertical }
+dialog { color:var(--ink); background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:22px; width:min(620px,calc(100vw - 24px)) } dialog::backdrop { background:#0009 }
 .list .n { display:inline-block; min-width:2em; font-variant-numeric:tabular-nums }
 .steps { display:grid; gap:8px; width:100% } .steps button { text-align:left; border:3px solid var(--hair); min-height:46px; display:flex; justify-content:space-between; align-items:center; gap:10px }
 .steps button[aria-pressed=true] { font-weight:600 }
@@ -86,7 +92,7 @@ ul.plain { margin:0; padding-left:1.2em; max-width:80ch }
 .log { height:420px; overflow:auto; width:100%; border:1px solid var(--line); border-radius:10px } .log table { font-size:.92rem } .log th { position:sticky; top:0 }
 .log td { font-variant-numeric:tabular-nums; vertical-align:top } .log td:nth-child(4) { white-space:nowrap } .log .in td { background:var(--login) } .log .info td { color:var(--soft) }
 @media (max-width:1000px) { .sim,.cols { grid-template-columns:minmax(0,1fr) } }
-@media (max-width:760px) { .split { grid-template-columns:minmax(0,1fr) } .split > .list { max-height:220px; overflow:auto } main,header.top,.status { padding-left:16px; padding-right:16px } }
+@media (max-width:760px) { .split,.split:has(> .songs) { grid-template-columns:minmax(0,1fr) } .split > .list { max-height:220px; overflow:auto } .split > .list.songs { max-height:45vh } .pos .grip { width:44px } main,header.top,.status { padding-left:16px; padding-right:16px } }
 </style>
 </head>
 <body>
@@ -282,6 +288,57 @@ const Core = (() => {
     return out.sort((a, b) => (a.level === W) - (b.level === W));
   }
 
+  // ---- order of the songs, spec section 4.1 --------------------------------
+  // Position n in the list = slot n-1 = the PC of the VP4. Each function changes c and returns where every slot went (null = gone).
+  const SLOTS = 128;
+  const songAt = (c, slot) => c.songs.find(s => s.slot === slot);
+  const lastSlot = c => Math.max(-1, ...c.songs.map(s => s.slot));
+  const checkSlot = (...l) => { for (const n of l) if (!isInt(n, 0, SLOTS - 1)) throw new Error(`Positions go from 1 to ${SLOTS}`); };
+  function renumber(c, to) {                                    // the setlists follow the songs
+    for (const s of c.songs) s.slot = to(s.slot);
+    for (const l of c.setlists) l.slots = l.slots.map(to).filter(n => n !== null);
+    c.songs.sort((a, b) => a.slot - b.slot); return to;
+  }
+  function moveSong(c, a, b) { checkSlot(a, b); return renumber(c, n => n === a ? b : n > a && n <= b ? n - 1 : n >= b && n < a ? n + 1 : n); }
+  function swapSongs(c, a, b) { checkSlot(a, b); return renumber(c, n => n === a ? b : n === b ? a : n); }
+  function removeSong(c, slot) {
+    c.songs = c.songs.filter(s => s.slot !== slot); for (const l of c.setlists) l.slots = l.slots.filter(n => n !== slot);
+    return n => n === slot ? null : n;
+  }
+  // A copy of the song in this slot. how: 'insert' = shift the rest, 'replace' = also if there is a song. It comes into no setlist
+  function pasteSong(c, song, slot, how) {
+    checkSlot(slot); let to;
+    if (how === 'insert') {
+      const end = songAt(c, SLOTS - 1); if (end) throw new Error(`Nothing can be inserted: "${end.name}" would move past position ${SLOTS}`);
+      to = renumber(c, n => n < slot ? n : n < SLOTS - 1 ? n + 1 : null);
+    } else { if (songAt(c, slot) && how !== 'replace') throw new Error(`Position ${slot + 1} has a song`); to = removeSong(c, slot); }
+    c.songs.push({ ...clone(song), slot }); c.songs.sort((a, b) => a.slot - b.slot); return to;
+  }
+  function pastePreset(p, from) { p.name = from.name; p.color = from.color; p.messages = clone(from.messages); }
+
+  // The file has no song numbers other than the slot, so the editor keeps ids beside it: { slot: id }.
+  // Finds the songs of a newly opened file among known ones: ref = { songs, ids }
+  function matchSongs(songs, ref) {
+    const ids = {}, left = [...ref.songs], body = (s, name) => JSON.stringify({ ...s, slot: 0, name });
+    const rules = [(a, b) => a.slot === b.slot && a.name === b.name, (a, b) => body(a, a.name) === body(b, b.name), (a, b) => a.name && a.name === b.name, (a, b) => body(a, '') === body(b, '')];
+    for (const same of rules) for (const s of songs) { if (ids[s.slot]) continue; const i = left.findIndex(x => same(s, x)); if (i >= 0) ids[s.slot] = ref.ids[left.splice(i, 1)[0].slot]; }
+    return ids;
+  }
+  // What to change on the VP4: songs at another position than in base, and then also the new ones (from: null)
+  function vp4Changes(c, ids, base) {
+    const was = new Map(Object.entries(base.ids).map(([slot, id]) => [id, +slot]));
+    const l = c.songs.map(s => ({ name: s.name, from: was.get(ids[s.slot]) ?? null, to: s.slot })).filter(x => x.from !== x.to).sort((a, b) => a.to - b.to);
+    return l.some(x => x.from !== null) ? l : [];
+  }
+  const changesText = l => l.map(x => `${x.name || '(no name)'}: ${x.from === null ? `new at position ${x.to + 1} (PC ${x.to})` : `position ${x.from + 1} -> ${x.to + 1} (PC ${x.from} -> ${x.to})`}`).join('\n');
+
+  class History {                                               // states are never changed after they were put in
+    constructor(max = 60) { this.max = max; this.past = []; this.future = []; }
+    add(before) { this.past.push(before); if (this.past.length > this.max) this.past.shift(); this.future = []; }
+    undo(now) { if (!this.past.length) return null; this.future.push(now); return this.past.pop(); }
+    redo(now) { if (!this.future.length) return null; this.past.push(now); return this.future.pop(); }
+  }
+
   // ---- names and colours --------------------------------------------------
   const device = (c, ch) => c.devices.find(d => d.ch === ch);
   const shortName = d => d.short || [...d.name].slice(0, 10).join('');
@@ -414,7 +471,7 @@ const Core = (() => {
       if (p.type === 'send') return this.sendList(p.on, why); const on = !this.pedalOn.has(i); on ? this.pedalOn.add(i) : this.pedalOn.delete(i); this.sendList(on ? p.on : p.off, `${why} ${on ? 'on' : 'off'}`); }
   }
 
-  return { open, midiRange, normalize, validate, example, emptyConfig, newSong, freeSlot, describe, bytes, device, shortName, liveDevices, deep, textOn, contrast, clone, Sim, TYPES, PEDAL_TYPES, DEFAULT_COLOR, isInt };
+  return { SLOTS, songAt, lastSlot, moveSong, swapSongs, removeSong, pasteSong, pastePreset, matchSongs, vp4Changes, changesText, History, open, midiRange, normalize, validate, example, emptyConfig, newSong, freeSlot, describe, bytes, device, shortName, liveDevices, deep, textOn, contrast, clone, Sim, TYPES, PEDAL_TYPES, DEFAULT_COLOR, isInt };
 })();
 </script>
 
@@ -424,8 +481,11 @@ const $ = id => document.getElementById(id);
 const KEY = 'p4-midi-editor';
 const PAGES = { songs: 'Songs', setlists: 'Setlists', devices: 'Devices', pedals: 'Pedal buttons', test: 'Test', backup: 'Files and P4' };
 const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } } };
-let cfg = null, fileName = '', notes = [], kind = '', saved = '', stored = true, undo = [], snap = '', lastTouch = 0, live = [], sim = null, timer = 0;
-const at = { page: 'backup', song: 0, part: 1, device: 0, setlist: 0, pedal: 0, side: 'on' };
+let cfg = null, fileName = '', notes = [], kind = '', saved = '', stored = true, snap = '', lastTouch = 0, live = [], sim = null, timer = 0;
+const hist = new Core.History();
+let ids = {}, idsWas = {}, nextId = 1, base = null;       // ids: which song is in which slot. base: { songs, ids, source } to compare positions with
+let clipSong = null, clipPreset = null;
+const at = { page: 'backup', slot: 0, tool: '', part: 1, device: 0, setlist: 0, pedal: 0, side: 'on' };
 
 // All text goes in as text nodes, so names from a file can never become markup.
 function h(tag, props = {}, ...kids) {
@@ -440,16 +500,21 @@ const bound = (fn, el) => { live.push(() => fn(el)); fn(el); return el; };
 function touch(step) {                                    // call after every change of cfg
   const now = Date.now(), s = JSON.stringify(cfg);
   if (s === snap) return;
-  if (step || now - lastTouch > 800) { undo.push(snap); if (undo.length > 60) undo.shift(); }
-  lastTouch = step ? 0 : now; snap = s; sim = null; keep(); if (!step) live.forEach(f => f()); status();   // after a step the caller renders
+  if (step || now - lastTouch > 800) hist.add(state()); else hist.future = [];
+  lastTouch = step ? 0 : now; snap = s; giveIds(); sim = null; keep(); if (!step) live.forEach(f => f()); status();   // after a step the caller renders
 }
-const keep = () => { stored = store.set(KEY, JSON.stringify({ cfg, fileName, saved: snap === saved })); };
+const state = () => ({ snap, ids: idsWas, fileName, slot: at.slot });
+function giveIds() { const o = {}; for (const s of cfg.songs) o[s.slot] = ids[s.slot] ?? nextId++; ids = o; idsWas = { ...o }; }
+function back(s, what) { if (!s) return; ({ snap, fileName } = s); at.slot = s.slot; at.tool = ''; cfg = JSON.parse(snap); ids = { ...s.ids }; idsWas = s.ids; sim = null; lastTouch = 0; keep(); render(); say(what); }
+const undo = () => back(hist.undo(state()), 'Undone'), redo = () => back(hist.redo(state()), 'Done again');
+const keep = () => { stored = store.set(KEY, JSON.stringify({ cfg, fileName, saved: snap === saved, ids, nextId, base })); };
 const change = fn => () => { fn(); touch(true); render(); };
 
-function load(text, name) {
-  const r = Core.open(text), before = snap;
-  cfg = r.config; notes = r.notes; kind = r.kind; fileName = name; if (before) undo.push(before);
-  snap = JSON.stringify(cfg); saved = kind === 'P4 configuration' && !notes.length ? snap : ''; sim = null; Object.assign(at, { song: 0, part: 1, device: 0, setlist: 0, pedal: 0, page: 'backup' }); keep(); render();
+function load(text, name, fromP4) {
+  const r = Core.open(text), keepBase = !fromP4 && base?.source === 'P4', known = keepBase ? base : cfg ? { songs: cfg.songs, ids } : null; if (snap) hist.add(state());
+  ids = known ? Core.matchSongs(r.config.songs, known) : {};
+  cfg = r.config; notes = r.notes; kind = r.kind; fileName = name; giveIds(); if (!keepBase) base = { songs: Core.clone(cfg.songs), ids: { ...ids }, source: fromP4 ? 'P4' : 'file' };
+  snap = JSON.stringify(cfg); saved = kind === 'P4 configuration' && !notes.length ? snap : ''; sim = null; Object.assign(at, { slot: Math.min(...cfg.songs.map(s => s.slot), 127) % 127, tool: '', part: 1, device: 0, setlist: 0, pedal: 0, page: 'backup' }); keep(); render();
   say(`Opened ${name}`);
 }
 async function openFile(f) { if (!f) return; try { load(await f.text(), f.name); } catch (e) { say(e.message, true); } }
@@ -471,7 +536,7 @@ async function p4(method, path = '/api/config', body) {
   if (!r.ok) throw new Error(`The P4 answered: ${(await r.text().catch(() => '')) || `error ${r.status}`}`);
   return r.text();
 }
-async function readP4() { say('Reading from the P4...'); try { load(await p4('GET'), 'P4'); if (!notes.length) go({ page: 'songs' }); say('Read from the P4'); } catch (e) { say(e.message, true); } }
+async function readP4() { say('Reading from the P4...'); try { load(await p4('GET'), 'P4', true); if (!notes.length) go({ page: 'songs' }); say('Read from the P4'); } catch (e) { say(e.message, true); } }
 async function sendNow(list) {
   if (!list.length) return say('There are no messages to send', true);
   try { await p4('POST', '/api/send', list); say(`Sent ${list.length} message${list.length === 1 ? '' : 's'} to the pedals`); } catch (e) { say(e.message, true); }
@@ -479,11 +544,27 @@ async function sendNow(list) {
 async function writeP4() {
   if (!cfg) return go({ page: 'backup' });
   if (Core.validate(cfg).some(p => p.level === 'error')) { go({ page: 'backup' }); return say('Fix the errors first, then save to the P4', true); }
-  say('Saving to the P4...'); const sending = snap;
-  try { await p4('PUT', '/api/config', cfg); saved = sending; keep(); status(); say('Saved to the P4'); } catch (e) { say(e.message, true); }
+  const moved = Core.vp4Changes(cfg, ids, base);
+  if (moved.length && !await ask('Change on the VP4', [h('p', {}, `These songs have another position than in ${baseName()}. Move their presets on the VP4 too, or it will call up the wrong songs.`), changeList(moved), h('p', { class: 'soft' }, 'Copy the list first if you need it: after saving, it starts again from the new order.')], 'Save to P4')) return say('Not saved');
+  say('Saving to the P4...'); const sending = snap, sent = { songs: Core.clone(cfg.songs), ids: { ...ids }, source: 'P4' };
+  try { await p4('PUT', '/api/config', cfg); saved = sending; base = sent; keep(); if (moved.length) render(); else status(); say('Saved to the P4'); } catch (e) { say(e.message, true); }
 }
 
 // ---- small form parts ----
+const baseName = () => base.source === 'P4' ? 'the configuration last read from or saved to the P4' : 'the file you opened';
+function ask(title, body, yes) {                           // true = yes
+  return new Promise(done => {
+    const d = h('dialog', { 'aria-label': title, onclose: () => { d.remove(); done(d.returnValue === 'yes'); } }, h('div', { class: 'stack' }, h('h2', {}, title), body,
+      h('div', { class: 'row' }, h('button', { class: 'main', onclick: () => d.close('yes') }, yes), h('button', { onclick: () => d.close('') }, 'Cancel'))));
+    document.body.append(d); d.showModal();
+  });
+}
+function changeList(l) {
+  const t = h('textarea', { readonly: true, rows: Math.min(8, l.length + 1), 'aria-label': 'Change on the VP4', value: Core.changesText(l) }), info = h('span', { role: 'status' });
+  const copy = async () => { t.select(); let ok = false; try { ok = document.execCommand('copy'); } catch { /* next way */ }      // the page of the P4 is http, where only this way works
+    if (!ok) try { await navigator.clipboard.writeText(t.value); ok = true; } catch { /* the text stays selected */ } info.textContent = ok ? 'Copied' : 'Select the text and copy it'; };
+  return h('div', { class: 'stack wide' }, t, h('div', { class: 'row' }, h('button', { onclick: copy }, 'Copy the list'), info));
+}
 const field = (label, el) => h('label', { class: 'f' }, label, el);
 const text = (o, k, max, extra = {}) => h('input', { value: o[k] ?? '', maxlength: max, ...extra, oninput: e => { o[k] = e.target.value; if (extra.optional && !o[k]) delete o[k]; touch(); } });
 function num(get, set, lo, hi, extra = {}) {
@@ -515,27 +596,76 @@ function messages(list) {
 // ---- pages ----
 const views = {
   songs() {
-    const order = cfg.songs.map((s, i) => i).sort((a, b) => cfg.songs[a].slot - cfg.songs[b].slot), s = cfg.songs[at.song = Math.min(at.song, Math.max(0, cfg.songs.length - 1))];
-    const addSong = copy => () => { let slot; try { slot = Core.freeSlot(new Set(cfg.songs.map(x => x.slot))); } catch (e) { return say(e.message, true); }
-      const n = copy ? { ...Core.clone(copy), slot, name: (copy.name + ' copy').slice(0, 24) } : Core.newSong(slot); cfg.songs.push(n); cfg.setlists[0]?.slots.push(slot); at.song = cfg.songs.length - 1; at.part = 1; touch(true); render(); };
-    const side = h('div', { class: 'list' }, order.map(i => h('button', { 'aria-pressed': i === at.song, onclick: () => { at.song = i; at.part = 1; render(); } }, bound(e => { e.textContent = cfg.songs[i].slot + 1; }, h('span', { class: 'n' })), bound(e => { e.textContent = cfg.songs[i].name || '(no name)'; }, h('span')))),
-      h('button', { style: 'border-color:var(--line);margin-top:8px', onclick: addSong() }, 'Add a song'));
-    if (!s) return h('div', { class: 'split' }, side, h('p', {}, 'No songs yet. Add one, or open a file under "Files and P4".'));
-    const setSlot = v => { if (cfg.songs.some(x => x !== s && x.slot === v)) return false; for (const l of cfg.setlists) l.slots = l.slots.map(n => n === s.slot ? v : n); s.slot = v; };
+    const last = Core.lastSlot(cfg); at.slot = Math.min(at.slot, Math.max(0, last)); const here = at.slot, s = Core.songAt(cfg, here);
+    const title = n => { const x = Core.songAt(cfg, n); return x ? x.name || '(no name)' : '(empty)'; };
+    // Every change of the order. fn returns where the slots went, or throws if it is not possible
+    const act = (fn, slot, text) => { let to; try { to = fn(); } catch (e) { return say(e.message, true); }
+      const o = {}; for (const [n, id] of Object.entries(ids)) if (to(+n) !== null) o[to(+n)] = id;
+      ids = o; touch(true); Object.assign(at, { slot, tool: '' }); render(); showRow(); say(text); };
+    const showRow = () => { const l = document.querySelector('.list.songs'), r = l?.querySelector(`[data-slot="${at.slot}"]`); if (r && l.scrollHeight > l.clientHeight + 1) l.scrollTop = r.offsetTop - l.offsetTop - l.clientHeight / 2; };
+    const move = to => act(() => Core.moveSong(cfg, here, to), to, `Moved to position ${to + 1}`);
+    const paste = (song, slot, how, text) => act(() => Core.pasteSong(cfg, song, slot, how), slot, text);
+    const free = () => Core.freeSlot(new Set(cfg.songs.map(x => x.slot)));
+    const add = slot => () => { try { slot ??= free(); } catch (e) { return say(e.message, true); } at.part = 1;
+      act(() => { const to = Core.pasteSong(cfg, Core.newSong(slot), slot); cfg.setlists[0]?.slots.push(slot); return to; }, slot, `New song at position ${slot + 1}`); };
+    const duplicate = () => { let slot; try { slot = free(); } catch (e) { return say(e.message, true); } paste({ ...s, name: [...s.name].slice(0, 19).join('') + ' copy' }, slot, '', `Copy at position ${slot + 1}, in no setlist yet`); };
+
+    // Drag: with the mouse on the whole row, with a finger on the grip (the rest of the row scrolls the list)
+    const drag = from => e => {
+      if (e.button || (e.pointerType !== 'mouse' && !e.target.closest('.grip'))) return;
+      const row = e.currentTarget, list = row.parentElement, rows = [...list.querySelectorAll('.pos')], y0 = e.clientY; let y = y0, to = from, on = false, tick = 0;
+      const mark = () => { const i = rows.findIndex(r => y < r.getBoundingClientRect().bottom); to = i < 0 ? rows.length - 1 : i;
+        rows.forEach((r, n) => { r.classList.toggle('over', n === to && to !== from); r.classList.toggle('after', to > from); }); };
+      const scroll = () => { const own = list.scrollHeight > list.clientHeight + 1 && getComputedStyle(list).overflowY !== 'visible', b = own ? list.getBoundingClientRect() : { top: 0, bottom: innerHeight };
+        const d = y < b.top + 40 ? -9 : y > b.bottom - 40 ? 9 : 0; if (d) { (own ? list : window).scrollBy(0, d); mark(); } };
+      const go = ev => { y = ev.clientY; if (!on && Math.abs(y - y0) > 6) { on = true; row.setPointerCapture(ev.pointerId); row.classList.add('drag'); tick = setInterval(scroll, 16); } if (on) mark(); };
+      const end = ev => { clearInterval(tick); removeEventListener('pointermove', go); removeEventListener('pointerup', end); removeEventListener('pointercancel', end); removeEventListener('keydown', esc);
+        rows.forEach(r => r.classList.remove('over', 'after', 'drag')); if (!on) return;
+        addEventListener('click', stop, { capture: true, once: true }); setTimeout(() => removeEventListener('click', stop, true));   // the click that follows is not a choice
+        if (ev.type === 'pointerup' && to !== from) act(() => Core.moveSong(cfg, from, to), to, `Moved to position ${to + 1}`); };
+      const stop = ev => { ev.stopPropagation(); ev.preventDefault(); }, esc = ev => { if (ev.key === 'Escape') end(ev); };
+      addEventListener('pointermove', go); addEventListener('pointerup', end); addEventListener('pointercancel', end); addEventListener('keydown', esc);
+    };
+    const side = h('div', { class: 'list songs' }, Array.from({ length: last + 1 }, (_, n) => { const x = Core.songAt(cfg, n);
+      return h('div', { class: x ? 'pos' : 'pos empty', 'data-slot': n, onpointerdown: drag(n) }, h('span', { class: 'grip', title: 'Drag to move', 'aria-hidden': 'true' }, '\u2261'),
+        h('button', { 'aria-pressed': n === here, onclick: () => { Object.assign(at, { slot: n, part: 1, tool: '' }); render(); } }, h('span', { class: 'n' }, n + 1), bound(e => { e.textContent = title(n); }, h('span')), h('small', {}, `PC ${n}`))); }),
+      h('button', { style: 'border-color:var(--line);margin-top:8px', onclick: add() }, 'Add a song'));
+
+    const posInput = (get, set) => h('input', { type: 'number', min: 1, max: Core.SLOTS, value: get() + 1, style: 'width:90px', oninput: e => { const v = +e.target.value, ok = Core.isInt(v, 1, Core.SLOTS); e.target.setAttribute('aria-invalid', !ok); set(ok ? v - 1 : null); } });
+    const panel = {
+      move() { let to = here; return [field('Move to position', posInput(() => here, v => { to = v; })), h('button', { class: 'main', onclick: () => to === null ? say(`Positions go from 1 to ${Core.SLOTS}`, true) : move(to) }, 'Move'), h('p', { class: 'soft', style: 'flex-basis:100%' }, 'The songs in between shift by one position.')]; },
+      swap() { const x = h('select', {}, Array.from({ length: last + 1 }, (_, n) => n).filter(n => n !== here).map(n => h('option', { value: n }, `${n + 1}  ${title(n)}`)));
+        return [field('Swap with', x), h('button', { class: 'main', onclick: () => x.value === '' ? say('There is no other position', true) : act(() => Core.swapSongs(cfg, here, +x.value), +x.value, `Swapped positions ${here + 1} and ${+x.value + 1}`) }, 'Swap'), h('p', { class: 'soft', style: 'flex-basis:100%' }, 'Only these two change places.')]; },
+      paste() { let to = here; const buttons = h('div', { class: 'row' }), name = clipSong.name || '(no name)', draw = () => { const old = to === null ? null : Core.songAt(cfg, to);
+          const lists = old ? cfg.setlists.filter(l => l.slots.includes(to)).length : 0, n = to;
+          const replace = async () => { if (await ask('Replace this song?', h('p', {}, `"${old.name}" at position ${n + 1} is replaced by "${name}"${lists ? ` and taken out of ${lists} setlist${lists > 1 ? 's' : ''}` : ''}. You can undo this.`), 'Replace')) paste(clipSong, n, 'replace', `Replaced position ${n + 1}`); };
+          buttons.replaceChildren(...(to === null ? [] : [old ? h('button', { onclick: replace }, `Replace "${old.name}"...`) : h('button', { class: 'main', onclick: () => paste(clipSong, n, '', `Pasted at position ${n + 1}, in no setlist yet`) }, 'Paste into this empty position'),
+            h('button', { onclick: () => paste(clipSong, n, 'insert', `Inserted at position ${n + 1}, in no setlist yet`) }, 'Insert and shift the rest')])); };
+        draw(); return [field(`Paste "${name}" at position`, posInput(() => here, v => { to = v; draw(); })), buttons]; },
+    };
+    const tool = (k, label, off) => h('button', { 'aria-pressed': at.tool === k, disabled: off, onclick: () => { at.tool = at.tool === k ? '' : k; render(); } }, label);
+    const moved = Core.vp4Changes(cfg, ids, base);
+    const place = [h('div', { class: 'row wide', style: 'align-items:center' }, h('h2', {}, `Position ${here + 1}`), h('span', { class: 'soft' }, `VP4 sends PC ${here}`),
+      h('button', { title: 'Move up', 'aria-label': 'Move up', disabled: here < 1 || last < 0, onclick: () => move(here - 1) }, '\u2191'), h('button', { title: 'Move down', 'aria-label': 'Move down', disabled: here >= last, onclick: () => move(here + 1) }, '\u2193'),
+      tool('move', 'Move to position...', last < 0), tool('swap', 'Swap with...', last < 1), h('button', { disabled: !s, onclick: () => { clipSong = Core.clone(s); render(); say(`Copied "${s.name}"`); } }, 'Copy song'), tool('paste', 'Paste song...', !clipSong)),
+      at.tool && !(at.tool === 'paste' && !clipSong) ? h('div', { class: 'row box' }, panel[at.tool]()) : null,
+      moved.length ? h('div', { class: 'stack box' }, h('h2', {}, 'Change on the VP4'), h('p', { class: 'soft' }, `Songs at another position than in ${baseName()}:`), changeList(moved)) : null];
+    if (!s) return h('div', { class: 'split' }, side, h('div', { class: 'stack' }, place, last < 0 ? h('p', {}, 'No songs yet. Add one, or open a file under "Files and P4".') : h('p', {}, 'This position is empty. When the VP4 sends this PC, the P4 shows "No song in slot" and sends nothing.'),
+      last < 0 ? null : h('button', { onclick: add(here) }, 'New song here')));
     const p = s.presets[at.part - 1], list = at.part === 0 ? s.onLoad : at.part === 5 ? s.onLeave : p.messages;
     const step = (n, label, l) => { const pr = s.presets[n - 1], on = at.part === n; return bound(e => { e.style.borderColor = pr ? '#' + pr.color : on ? 'var(--sel)' : ''; e.style.background = !on ? '' : pr ? '#' + Core.deep(pr.color) : 'var(--sel)'; e.style.color = !on ? '' : pr ? '#fff' : 'var(--seltext)'; e.replaceChildren(h('span', {}, pr ? `${n}  ${pr.name || '(no name)'}` : label), h('span', {}, String(l.length))); }, h('button', { 'aria-pressed': on, onclick: () => { at.part = n; render(); } })); };
-    return h('div', { class: 'split' }, side, h('div', { class: 'stack' },
+    return h('div', { class: 'split' }, side, h('div', { class: 'stack' }, place,
       h('div', { class: 'row wide' }, h('label', { class: 'f big', style: 'flex:1 1 280px' }, 'Song name', text(s, 'name', 24)),
-        h('label', { class: 'f', style: 'width:110px' }, 'VP4 sends PC', num(() => s.slot, setSlot, 0, 127, { unique: true })),
         h('label', { class: 'f', style: 'width:110px' }, 'Tempo (bpm)', num(() => s.tempo, v => { s.tempo = v; }, s.clock ? 20 : 0, 300, { step: 'any', disabled: !s.clock })),
         h('label', { class: 'c' }, h('input', { type: 'checkbox', checked: s.clock, onchange: e => { s.clock = e.target.checked; if (s.clock && s.tempo < 20) s.tempo = 120; touch(true); render(); } }), 'Send clock')),
       h('div', { class: 'cols wide' },
         h('div', { class: 'stack' }, h('h2', {}, at.part === 0 ? 'When this song loads' : at.part === 5 ? 'When you leave this song' : `Preset ${at.part}`),
-          p && h('div', { class: 'row' }, field('Preset name', text(p, 'name', 24)), field('Colour', color(p, 'Preset colour'))), messages(list)),
+          p && h('div', { class: 'row' }, field('Preset name', text(p, 'name', 24)), field('Colour', color(p, 'Preset colour')),
+            h('button', { onclick: () => { clipPreset = Core.clone(p); render(); say(`Copied preset "${p.name}"`); } }, 'Copy preset'), h('button', { disabled: !clipPreset, title: 'Replaces the name, colour and messages of this preset', onclick: () => { Core.pastePreset(p, clipPreset); touch(true); render(); say(`Pasted "${clipPreset.name}" onto preset ${at.part}`); } }, clipPreset ? `Paste "${clipPreset.name || '(no name)'}"` : 'Paste preset')), messages(list)),
         h('div', { class: 'stack' }, h('h2', {}, 'Order of sending'), h('div', { class: 'steps' }, step(0, 'When this song loads', s.onLoad), [1, 2, 3, 4].map(n => step(n, '', s.presets[n - 1].messages)), step(5, 'When you leave this song', s.onLeave)),
           h('p', { class: 'soft' }, 'The number on the right is the count of messages. Preset 1 follows directly after the load messages.'),
-          h('div', { class: 'row' }, h('button', { onclick: () => { newSim(); sim.receive(['pc', cfg.midi.rxChannel, s.slot]); go({ page: 'test' }); } }, 'Test this song'), h('button', { onclick: addSong(s) }, 'Duplicate'),
-            h('button', { onclick: change(() => { cfg.songs.splice(at.song, 1); cfg.setlists.forEach(l => { l.slots = l.slots.filter(n => n !== s.slot); }); say(''); }) }, 'Delete song'))))));
+          h('div', { class: 'row' }, h('button', { onclick: () => { newSim(); sim.receive(['pc', cfg.midi.rxChannel, s.slot]); go({ page: 'test' }); } }, 'Test this song'), h('button', { onclick: duplicate }, 'Duplicate'),
+            h('button', { title: 'Its position stays, empty', onclick: () => act(() => Core.removeSong(cfg, here), here, `Deleted "${s.name}"`) }, 'Delete song'))))));
   },
   setlists() {
     const l = cfg.setlists[at.setlist = Math.min(at.setlist, cfg.setlists.length - 1)], name = n => cfg.songs.find(s => s.slot === n)?.name, free = [...cfg.songs].sort((a, b) => a.slot - b.slot).filter(s => !l.slots.includes(s.slot));
@@ -629,19 +759,25 @@ function newSim() { const t = performance.now(), old = sim; sim = new Core.Sim(c
 function status() {
   const p = cfg ? Core.validate(cfg) : [], e = p.filter(x => x.level === 'error').length, w = p.length - e, was = $('say')?.textContent || '', cls = $('say')?.className || 'say';
   $('status').replaceChildren(...(cfg ? [h('span', {}, fileName), h('span', { class: 'soft' }, snap === saved ? 'No changes' : stored ? `Not saved to ${onP4 ? 'the P4' : 'a file'} yet, kept in this browser` : 'Not saved: this browser cannot keep it'),
-    h('button', { disabled: !undo.length, onclick: () => { snap = undo.pop(); cfg = JSON.parse(snap); sim = null; lastTouch = 0; keep(); render(); say('Undone'); } }, 'Undo'), h('button', { onclick: download }, 'Save as JSON file'),
+    h('button', { disabled: !hist.past.length, onclick: undo }, 'Undo'), h('button', { disabled: !hist.future.length, onclick: redo }, 'Redo'), h('button', { onclick: download }, 'Save as JSON file'),
     p.length ? h('button', { onclick: () => go({ page: 'backup' }) }, h('span', { class: e ? 'err' : 'warn' }, [e && `${e} error${e > 1 ? 's' : ''}`, w && `${w} to check`].filter(Boolean).join(', '))) : ''] : []), h('span', { id: 'say', class: cls, role: 'status' }, was));
 }
-function go(to) { Object.assign(at, to); say(''); render(); $('main').focus({ preventScroll: true }); scrollTo(0, 0); }
+function go({ song, ...to }) { Object.assign(at, { tool: '' }, to); if (song !== undefined && cfg?.songs[song]) at.slot = cfg.songs[song].slot; say(''); render(); $('main').focus({ preventScroll: true }); scrollTo(0, 0); }
 function render() {
   clearInterval(timer); live = []; if (!cfg) at.page = 'backup';
   const main = $('main'), sel = 'button,input,select', idx = main.contains(document.activeElement) ? [...main.querySelectorAll(sel)].indexOf(document.activeElement) : -1;
+  const listTop = main.querySelector('.list.songs')?.scrollTop;
   $('nav').replaceChildren(...(cfg ? Object.entries(PAGES).map(([k, t]) => h('button', { 'aria-current': at.page === k ? 'page' : false, onclick: () => go({ page: k }) }, t)) : []));
   $('saveP4').hidden = !cfg; status(); main.replaceChildren(views[at.page]());
+  if (listTop) { const l = main.querySelector('.list.songs'); if (l) l.scrollTop = listTop; }
   if (idx >= 0) [...main.querySelectorAll(sel)][idx]?.focus({ preventScroll: true });
 }
 
 $('saveP4').onclick = writeP4;
+addEventListener('keydown', e => {                         // in a text field the browser's own undo works
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || document.querySelector('dialog') || e.target.closest?.('input:not([type=checkbox]):not([type=color]),textarea')) return;
+  const k = e.key.toLowerCase(); if (k === 'z' || k === 'y') { e.preventDefault(); if (k === 'y' || e.shiftKey) redo(); else undo(); }
+});
 const theme = t => { document.documentElement.dataset.theme = t; $('theme').textContent = t === 'dark' ? 'Light mode' : 'Dark mode'; };
 theme(document.documentElement.dataset.theme);
 $('theme').onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; store.set(KEY + '-theme', t); theme(t); };
@@ -649,7 +785,8 @@ $('file').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
 addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drop'); });
 addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
 addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drop'); openFile(e.dataTransfer.files[0]); });
-try { const d = JSON.parse(store.get(KEY)); if (d?.cfg) { cfg = Core.normalize(d.cfg).config; fileName = String(d.fileName || ''); snap = JSON.stringify(cfg); saved = d.saved ? snap : ''; at.page = 'songs'; } } catch { /* nothing usable stored */ }
+try { const d = JSON.parse(store.get(KEY)); if (d?.cfg) { cfg = Core.normalize(d.cfg).config; fileName = String(d.fileName || ''); snap = JSON.stringify(cfg); saved = d.saved ? snap : ''; at.page = 'songs';
+  nextId = d.nextId || 1; ids = d.ids || {}; giveIds(); base = d.base || { songs: Core.clone(cfg.songs), ids: { ...ids }, source: 'file' }; at.slot = cfg.songs[0]?.slot ?? 0; } } catch { /* nothing usable stored */ }
 render();
 if (onP4) { if (!cfg || snap === saved) readP4(); else say('Your changes from last time are not saved to the P4 yet. "Read from P4" under "Files and P4" drops them'); }
 </script>

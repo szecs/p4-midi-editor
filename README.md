@@ -12,7 +12,7 @@ You can prepare songs and test them here without the hardware. The controller it
 ## What you can do
 
 - **Open** a P4 JSON backup, or a profile export of the Pirate MIDI Bridge 6. The editor converts the export and lists everything it left out.
-- **Edit** songs, presets, messages, setlists, devices and pedal buttons, with undo.
+- **Edit** songs, presets, messages, setlists, devices and pedal buttons, with undo and redo.
 - **Check** your settings: mistakes such as a missing device or a doubly used channel are listed, and a click takes you there.
 - **Test** without hardware: press the switches, let the VP4 change songs and scenes, and see every MIDI message with its bytes.
 - **Save** everything as one JSON file, or directly to the controller.
@@ -30,6 +30,12 @@ Each song has a tempo, four presets, and optional messages for when the song loa
 The list on the right shows the order in which they are sent.
 
 ![Song page with the messages of one preset](images/songs.png)
+
+The position in the song list decides which PC from the VP4 calls the song: position 1 is PC 0. To change the order, drag a song (on a phone
+by the handle on the left), or use the arrows, **Move to position...** or **Swap with...**. Setlists follow the songs.
+Songs and presets can be copied and pasted.
+
+After a move, **Change on the VP4** lists the presets that you have to move on the VP4 too. You see the list again before **Save to P4**.
 
 ## Devices
 
